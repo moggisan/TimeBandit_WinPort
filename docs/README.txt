@@ -29,6 +29,10 @@ CONTROLS
   P = pause (the game's own pause; Space carries on). The original's Q
   (abandon the game at once) is disabled while playing.
   High scores:   type your name, then Return.
+  Esc = menu: resume, save/load, view or split layout, fullscreen, volume,
+        a controls card, quit to launcher, quit. Arrow keys / Enter (or a
+        gamepad's d-pad, A and B; Start opens it during play). It pauses a
+        game on one PC; network games keep running.
   F5 = save game, F8 = load game (see SAVING below).
   F9 = next view size (see VIEWS below).
   F11 or Alt+Enter = fullscreen, F12 = quit.
@@ -132,6 +136,7 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - In-game menu on Esc (also Start on a gamepad during play).
   - 3-4 players on one PC with a four-way split screen (keyboard or gamepads).
   - Each player's own bandit is now drawn on top when bandits overlap.
   - Space now also reaches the game, so a P pause can be ended (it couldn't

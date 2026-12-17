@@ -23,6 +23,7 @@ Windows SmartScreen may warn because the exe isn't signed: choose "More info" �
   games give each player their own view; on one PC there is a four-way split screen
 - **Bigger views**: own view, 20×12, 28×18 and 40×20 tiles, drawn by the game's own renderer
   in a throwaway copy of the machine, so they can't affect the game or network sync
+- **In-game menu** (Esc): save/load, views, fullscreen, volume, controls card
 - **Save states** (F5 save, F8 load), including in network games (host only)
 - Gamepads, fullscreen, and the original high-score table
 

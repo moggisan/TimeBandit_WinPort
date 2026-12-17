@@ -451,6 +451,142 @@ static void fail_box(const char *msg) {
     if (net_mode) back_to_launcher();
 }
 
+/* ---------------- in-game menu (Esc) ---------------- */
+#include "menufont.h"
+enum { M_RESUME, M_SAVE, M_LOAD, M_VIEW, M_LAYOUT, M_FULL, M_VOL, M_CONTROLS, M_LAUNCHER, M_QUIT };
+enum { MA_NONE, MA_CLOSE, MA_SAVE, MA_LOAD, MA_VIEW_NEXT, MA_VIEW_PREV, MA_LAYOUT, MA_FULL, MA_LAUNCHER, MA_QUIT };
+static int menu_open, menu_sel, menu_page;       /* page 0 = menu, 1 = controls */
+static int volume = 100;                         /* percent */
+static int g_fullscreen;
+static int menu_items[12], menu_n;
+static void menu_build(void) {
+    menu_n = 0;
+    menu_items[menu_n++] = M_RESUME;
+    menu_items[menu_n++] = M_SAVE;
+    menu_items[menu_n++] = M_LOAD;
+    menu_items[menu_n++] = local_multi ? M_LAYOUT : M_VIEW;
+    menu_items[menu_n++] = M_FULL;
+    menu_items[menu_n++] = M_VOL;
+    menu_items[menu_n++] = M_CONTROLS;
+#ifdef _WIN32
+    menu_items[menu_n++] = M_LAUNCHER;
+#endif
+    menu_items[menu_n++] = M_QUIT;
+    if (menu_sel >= menu_n) menu_sel = menu_n - 1;
+}
+static void menu_label(int id, char *b, size_t n) {
+    switch (id) {
+    case M_RESUME:   snprintf(b, n, "Resume"); break;
+    case M_SAVE:     snprintf(b, n, net_mode == 2 ? "Save game  (host only)" : "Save game"); break;
+    case M_LOAD:     snprintf(b, n, net_mode == 2 ? "Load game  (host only)" : "Load game"); break;
+    case M_VIEW:     { static const char *s[] = { "Original", "Own view", "Full 20x12", "Large 28x18", "Wide 40x20" };
+                       snprintf(b, n, "View:     < %s >", s[view_size]); break; }
+    case M_LAYOUT:   snprintf(b, n, "Layout:   < %s >", split_side ? "Classic split" : "Wide views"); break;
+    case M_FULL:     snprintf(b, n, "Fullscreen:  %s", g_fullscreen ? "On" : "Off"); break;
+    case M_VOL:      snprintf(b, n, "Volume:   < %d%% >", volume); break;
+    case M_CONTROLS: snprintf(b, n, "Controls"); break;
+    case M_LAUNCHER: snprintf(b, n, "Quit to launcher"); break;
+    case M_QUIT:     snprintf(b, n, "Quit game"); break;
+    }
+}
+/* a key while the menu is open; returns an action for main() to carry out */
+static int menu_key(SDL_Scancode s) {
+    if (menu_page) { menu_page = 0; return MA_NONE; }              /* any key leaves the controls page */
+    int id = menu_items[menu_sel], dir = 0;
+    switch (s) {
+    case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: return MA_CLOSE;
+    case SDL_SCANCODE_UP: case SDL_SCANCODE_W: case SDL_SCANCODE_KP_8:
+        menu_sel = (menu_sel + menu_n - 1) % menu_n; return MA_NONE;
+    case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: case SDL_SCANCODE_KP_2:
+        menu_sel = (menu_sel + 1) % menu_n; return MA_NONE;
+    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: case SDL_SCANCODE_KP_4: dir = -1; break;
+    case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: case SDL_SCANCODE_KP_6: dir = 1; break;
+    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE: dir = 2; break;
+    default: return MA_NONE;
+    }
+    switch (id) {
+    case M_VIEW:   return dir < 0 ? MA_VIEW_PREV : MA_VIEW_NEXT;
+    case M_LAYOUT: return MA_LAYOUT;
+    case M_VOL:
+        volume += dir < 0 ? -10 : 10;
+        if (volume < 0) volume = 0;
+        if (volume > 100) volume = dir == 2 ? 0 : 100;     /* Enter wraps round to 0 */
+        return MA_NONE;
+    case M_FULL:   return MA_FULL;
+    }
+    if (dir != 2) return MA_NONE;
+    switch (id) {
+    case M_RESUME: return MA_CLOSE;
+    case M_SAVE: return MA_SAVE;
+    case M_LOAD: return MA_LOAD;
+    case M_CONTROLS: menu_page = 1; return MA_NONE;
+    case M_LAUNCHER: return MA_LAUNCHER;
+    case M_QUIT: return MA_QUIT;
+    }
+    return MA_NONE;
+}
+static void mtext(uint32_t *px, int W, int H, int x, int y, const char *s, uint32_t col) {
+    for (; *s; s++, x += MF_W) {
+        int c = (unsigned char)*s; if (c < 32 || c > 126) c = '?';
+        for (int r = 0; r < MF_H; r++) for (int b = 0; b < MF_W; b++)
+            if (menu_font[c - 32][r] & (0x80 >> b)) {
+                int xx = x + b, yy = y + r;
+                if (xx >= 0 && xx < W && yy >= 0 && yy < H) px[yy * W + xx] = col;
+            }
+    }
+}
+static void mbox(uint32_t *px, int W, int H, int x0, int y0, int w, int h) {
+    for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) {
+        if (x < 0 || x >= W || y < 0 || y >= H) continue;
+        int edge = y == y0 || y == y0 + h - 1 || x == x0 || x == x0 + w - 1;
+        px[y * W + x] = edge ? 0xFFC8A040u : 0xF0101828u;
+    }
+}
+/* draws the menu over a copy of the picture */
+static const uint32_t *menu_draw(const uint32_t *pix, int W, int H) {
+    static uint32_t *buf; static size_t cap;
+    if ((size_t)W * H > cap) { free(buf); cap = (size_t)W * H; buf = malloc(cap * 4); }
+    if (!buf) return pix;
+    for (size_t i = 0; i < (size_t)W * H; i++) buf[i] = 0xFF000000u | ((pix[i] >> 1) & 0x7F7F7F);
+    static const char *ctl[] = {
+        "CONTROLS",
+        "",
+        "Bandit 1  Arrows, Space/Ctrl     pad 1",
+        "Bandit 2  Numpad 8 4 6 2, 0      pad 2",
+        "Bandit 3  W A S D, Left Shift    pad 3",
+        "Bandit 4  I J K L, Right Shift   pad 4",
+        "          (3 and 4: 3-4 players on one PC)",
+        "",
+        "1 / 2     start a 1 / 2 player game",
+        "P         pause (Space carries on)",
+        "Esc       this menu   F5/F8 save/load",
+        "F9        next view   F11  fullscreen",
+        "Pad       Start = 1 or menu, Back = 2",
+        "",
+        "Any key to go back", NULL };
+    if (menu_page) {
+        int n = 0, wmax = 0; while (ctl[n]) { int l = (int)strlen(ctl[n]); if (l > wmax) wmax = l; n++; }
+        int bw = wmax * MF_W + 16, bh = n * MF_H + 12, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
+        mbox(buf, W, H, x0, y0, bw, bh);
+        for (int i = 0; i < n; i++) mtext(buf, W, H, x0 + 8, y0 + 6 + i * MF_H, ctl[i], i == 0 ? 0xFFF0C050u : 0xFFE0E0E0u);
+        return buf;
+    }
+    menu_build();
+    int bw = 30 * MF_W + 16, bh = (menu_n + 2) * MF_H + 16, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
+    mbox(buf, W, H, x0, y0, bw, bh);
+    mtext(buf, W, H, x0 + 8, y0 + 6, net_mode ? "TIME BANDIT   (game keeps running)" : "TIME BANDIT   (paused)", 0xFFF0C050u);
+    for (int i = 0; i < menu_n; i++) {
+        char l[64]; menu_label(menu_items[i], l, sizeof l);
+        int y = y0 + 10 + (i + 1) * MF_H + 4;
+        if (i == menu_sel) {
+            for (int yy = y - 1; yy < y + MF_H; yy++) for (int xx = x0 + 4; xx < x0 + bw - 4; xx++)
+                if (xx >= 0 && xx < W && yy >= 0 && yy < H) buf[yy * W + xx] = 0xFF305080u;
+        }
+        mtext(buf, W, H, x0 + 10, y, l, i == menu_sel ? 0xFFFFFFFFu : 0xFFB8C0D0u);
+    }
+    return buf;
+}
+
 int main(int argc, char **argv) {
     char *base = SDL_GetBasePath();
     char dir[1024]; snprintf(dir, sizeof dir, "%s", base ? base : "./");
@@ -544,7 +680,7 @@ int main(int argc, char **argv) {
       if (!SDL_GetDesktopDisplayMode(0, &dm) && (ww > dm.w * 9 / 10 || wh > dm.h * 9 / 10)) {
           double k = (double)dm.h * 0.85 / wh; ww = (int)(ww * k); wh = (int)(wh * k); } }
 #endif
-    SDL_Window *win = SDL_CreateWindow("Time Bandit", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    SDL_Window *win = SDL_CreateWindow("Time Bandit   (Esc = menu)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                        ww, wh, SDL_WINDOW_RESIZABLE);
 #ifdef _WIN32
     { HICON ic = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(1));
@@ -678,6 +814,7 @@ int main(int argc, char **argv) {
     Uint64 freq = SDL_GetPerformanceFrequency(), next = SDL_GetPerformanceCounter();
     const double frame_t = 1.0 / 50.0;
     int running = 1, fullscreen = start_full, warned = 0;
+    SDL_Scancode pending_menu_key = SDL_SCANCODE_UNKNOWN;
     double sample_acc = 0;
     for (int frame = 0; running && !st_quit_requested(); frame++) {
         SDL_Event e;
@@ -694,12 +831,34 @@ int main(int argc, char **argv) {
             else if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) open_pads();
             else if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) {
                 int down = e.type == SDL_CONTROLLERBUTTONDOWN;
+                if (menu_open) {                     /* the menu with a gamepad: d-pad, A = select, B/Start = close */
+                    if (!down) continue;
+                    SDL_Scancode k = SDL_SCANCODE_UNKNOWN;
+                    switch (e.cbutton.button) {
+                    case SDL_CONTROLLER_BUTTON_DPAD_UP: k = SDL_SCANCODE_UP; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_DOWN: k = SDL_SCANCODE_DOWN; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_LEFT: k = SDL_SCANCODE_LEFT; break;
+                    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: k = SDL_SCANCODE_RIGHT; break;
+                    case SDL_CONTROLLER_BUTTON_A: k = SDL_SCANCODE_RETURN; break;
+                    case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_START: k = SDL_SCANCODE_ESCAPE; break;
+                    }
+                    if (k != SDL_SCANCODE_UNKNOWN) { pending_menu_key = k; }
+                    continue;
+                }
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START && down && st_bandits_in_play()) {
+                    menu_open = 1; menu_page = 0; continue; }
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START) push_key(0x02, down);
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)  push_key(0x03, down);
             }
             else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
                 int down = e.type == SDL_KEYDOWN;
                 SDL_Scancode s = e.key.keysym.scancode;
+                if (menu_open) { if (down) pending_menu_key = s; continue; }
+                if (down && s == SDL_SCANCODE_ESCAPE) {
+                    menu_open = 1; menu_page = 0; menu_sel = 0;
+                    memset(kjoy, 0, sizeof kjoy);                /* let go of everything */
+                    continue;
+                }
                 if (down && (s == SDL_SCANCODE_F11 || (s == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
                     fullscreen = !fullscreen;
                     SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
@@ -742,7 +901,35 @@ int main(int argc, char **argv) {
             }
         }
         if (!running) break;
+        if (pending_menu_key != SDL_SCANCODE_UNKNOWN) {
+            menu_build();
+            int a = menu_key(pending_menu_key);
+            pending_menu_key = SDL_SCANCODE_UNKNOWN;
+            switch (a) {
+            case MA_CLOSE: menu_open = 0; break;
+            case MA_SAVE: menu_open = 0;
+                if (net_mode) net_save_request(frame, delay, rb_window); else save_state_file(); break;
+            case MA_LOAD: menu_open = 0;
+                if (net_mode) net_load_request(frame, delay, rb_window); else load_state_file(); break;
+            case MA_VIEW_NEXT: case MA_VIEW_PREV:
+                for (int tries = 0; tries < 5; tries++) {
+                    view_size = (view_size + (a == MA_VIEW_NEXT ? 1 : 4)) % 5;
+                    if (view_size == 1 && !net_mode) continue;
+                    if (view_size == 0 && net_mode && nplayers > 2) continue;
+                    break;
+                }
+                apply_view(net_mode); break;
+            case MA_LAYOUT: split_side = !split_side; apply_view(net_mode); break;
+            case MA_FULL: fullscreen = !fullscreen;
+                SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); break;
+            case MA_LAUNCHER: from_launcher = 1; back_to_launcher(); running = 0; break;
+            case MA_QUIT: running = 0; break;
+            }
+            if (!running) break;
+        }
+        g_fullscreen = fullscreen;
         poll_pads();
+        if (menu_open) memset(pjoy, 0, sizeof pjoy);        /* no bandit moves while the menu is up */
 
         if (autotest) {   /* deterministic per-side pseudo input */
             uint32_t x = (uint32_t)(frame / 25) * 2654435761u ^ (uint32_t)me * 0x9E3779B9u;
@@ -830,7 +1017,8 @@ int main(int argc, char **argv) {
             apply_frame_inputs(frame);
         }
 
-        st_run_frame();
+        int paused_by_menu = menu_open && !net_mode;
+        if (!paused_by_menu) st_run_frame();
 
         if (net_mode) net_save_poll(frame);
         /* desync check on frames whose inputs are confirmed on both sides */
@@ -864,6 +1052,7 @@ int main(int argc, char **argv) {
             char nm[64]; snprintf(nm, sizeof nm, "shot_%05d.ppm", frame);
             FILE *o = fopen(nm, "wb");
             int sw, sh; const uint32_t *fb = st_display_framebuffer2(&sw, &sh);
+            if (menu_open) fb = menu_draw(fb, sw, sh);
             if (o) { fprintf(o, "P6\n%d %d\n255\n", sw, sh);
                 for (int i = 0; i < sw * sh; i++) { uint8_t p[3] = { (uint8_t)(fb[i] >> 16), (uint8_t)(fb[i] >> 8), (uint8_t)fb[i] }; fwrite(p, 1, 3, o); }
                 fclose(o); }
@@ -874,7 +1063,7 @@ int main(int argc, char **argv) {
         }
         if (msg_until && SDL_GetTicks() > msg_until) {
             msg_until = 0;
-            if (net_mode) net_title(win); else SDL_SetWindowTitle(win, "Time Bandit");
+            if (net_mode) net_title(win); else SDL_SetWindowTitle(win, "Time Bandit   (Esc = menu)");
         }
         if (stop_at >= 0 && frame >= stop_at) break;
 
@@ -882,7 +1071,9 @@ int main(int argc, char **argv) {
         int ns = (int)sample_acc; sample_acc -= ns;
         static int16_t abuf[4096];
         if (ns > 4096) ns = 4096;
-        st_audio(abuf, ns, rate);
+        if (paused_by_menu) memset(abuf, 0, (size_t)ns * 2);
+        else st_audio(abuf, ns, rate);
+        if (volume < 100) for (int i = 0; i < ns; i++) abuf[i] = (int16_t)(abuf[i] * volume / 100);
         if (adev && SDL_GetQueuedAudioSize(adev) < (Uint32)(rate / 10) * 2)
             SDL_QueueAudio(adev, abuf, ns * 2);
 
@@ -901,6 +1092,7 @@ int main(int argc, char **argv) {
                     SDL_SetWindowSize(win, nw, nh);
                 }
             }
+            if (menu_open) pix = menu_draw(pix, fw, fh);
             SDL_UpdateTexture(tex, NULL, pix, fw * 4);
         }
         SDL_RenderClear(ren);
