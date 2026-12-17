@@ -22,6 +22,8 @@
 #include "st.h"
 #include "net.h"
 #include "launcher.h"
+#include <time.h>
+#include <stdint.h>
 
 /* pick the game program from a comma-separated name list */
 static int pick_prg(const char *names, char *out, size_t n) {
@@ -327,15 +329,45 @@ static uint8_t *snap[SNAPS]; static size_t snap_len[SNAPS]; static int snap_fram
 static char save_path[1200]; static uint32_t save_disk_crc;
 static Uint32 msg_until; static SDL_Window *g_win;
 static void flash_title(const char *msg) { SDL_SetWindowTitle(g_win, msg); msg_until = SDL_GetTicks() + 2000; if (getenv("NETLOG")) fprintf(stderr, "%s\n", msg); }
-static void save_state_file(void) {
+/* save slots 1-5: slot 1 is TimeBandit.sav (as before), the others TimeBandit-2.sav ... */
+#define NSLOTS 5
+static int cur_slot = 1;
+static char save_dir[1100];
+static void slot_path(int slot, char *out, size_t n) {
+    if (slot <= 1) snprintf(out, n, "%s", save_path);
+    else snprintf(out, n, "%s/TimeBandit-%d.sav", save_dir, slot);
+}
+/* file layout: "TBSAV2\0\0", disk crc u32, time i64, level u16, players u16, score u32, state
+ * (older "TBSAV1" files have no time/level/players/score) */
+static void save_state_file(int slot) {
     size_t cap = st_state_max(); uint8_t *b = malloc(cap);
     size_t n = b ? st_save_state(b, cap) : 0;
-    FILE *f = n ? fopen(save_path, "wb") : NULL;
+    char path[1200]; slot_path(slot, path, sizeof path);
+    FILE *f = n ? fopen(path, "wb") : NULL;
     if (f) {
-        fwrite("TBSAV1\0\0", 1, 8, f); fwrite(&save_disk_crc, 1, 4, f); fwrite(b, 1, n, f); fclose(f);
-        flash_title("Time Bandit - game saved (F8 to load)");
+        int lv, pl; long sc; st_game_info(&lv, &pl, &sc);
+        int64_t t = (int64_t)time(NULL); uint16_t l16 = (uint16_t)lv, p16 = (uint16_t)pl; uint32_t s32 = (uint32_t)sc;
+        fwrite("TBSAV2\0\0", 1, 8, f); fwrite(&save_disk_crc, 1, 4, f);
+        fwrite(&t, 1, 8, f); fwrite(&l16, 1, 2, f); fwrite(&p16, 1, 2, f); fwrite(&s32, 1, 4, f);
+        fwrite(b, 1, n, f); fclose(f);
+        char m[120]; snprintf(m, sizeof m, "Time Bandit - game saved in slot %d (F8 loads it)", slot);
+        flash_title(m); cur_slot = slot;
     } else flash_title("Time Bandit - couldn't save the game");
     free(b);
+}
+/* one line describing a slot, for the menu */
+static void slot_info(int slot, char *out, size_t n) {
+    char path[1200]; slot_path(slot, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) { snprintf(out, n, "Slot %d   - empty -", slot); return; }
+    uint8_t h[28]; size_t r = fread(h, 1, 28, f); fclose(f);
+    if (r >= 28 && !memcmp(h, "TBSAV2", 6)) {
+        int64_t t; uint16_t lv, pl; uint32_t sc;
+        memcpy(&t, h + 12, 8); memcpy(&lv, h + 20, 2); memcpy(&pl, h + 22, 2); memcpy(&sc, h + 24, 4);
+        time_t tt = (time_t)t; struct tm *tm = localtime(&tt); char ts[40] = "";
+        if (tm) strftime(ts, sizeof ts, "%b %d %H:%M", tm);
+        snprintf(out, n, "Slot %d   %s  %dP  %lu cubits", slot, ts, pl ? pl : 1, (unsigned long)sc);
+    } else snprintf(out, n, "Slot %d   saved game", slot);
 }
 static int min_remote_conf(void);
 static char nsave_path[1200];
@@ -404,16 +436,18 @@ static int net_load_ready(void) {
     if (nload_state_len != nload_rawlen) { nload_state_len = 0; return -1; }
     return 1;
 }
-static void load_state_file(void) {
-    FILE *f = fopen(save_path, "rb");
-    if (!f) { flash_title("Time Bandit - no saved game yet (F5 saves)"); return; }
-    size_t cap = st_state_max() + 16; uint8_t *b = malloc(cap);
+static void load_state_file(int slot) {
+    char path[1200]; slot_path(slot, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) { char m[120]; snprintf(m, sizeof m, "Time Bandit - slot %d is empty", slot); flash_title(m); return; }
+    size_t cap = st_state_max() + 64; uint8_t *b = malloc(cap);
     size_t n = fread(b, 1, cap, f); fclose(f);
     uint32_t dc; memcpy(&dc, b + 8, 4);
-    if (n < 12 || memcmp(b, "TBSAV1", 6)) flash_title("Time Bandit - save file is damaged");
+    size_t hl = n >= 28 && !memcmp(b, "TBSAV2", 6) ? 28 : 12;
+    if (n < hl || (memcmp(b, "TBSAV1", 6) && memcmp(b, "TBSAV2", 6))) flash_title("Time Bandit - save file is damaged");
     else if (dc != save_disk_crc) flash_title("Time Bandit - that save is from a different disk image");
-    else if (st_load_state(b + 12, n - 12)) flash_title("Time Bandit - save file is damaged");
-    else flash_title("Time Bandit - game loaded");
+    else if (st_load_state(b + hl, n - hl)) flash_title("Time Bandit - save file is damaged");
+    else { char m[120]; snprintf(m, sizeof m, "Time Bandit - slot %d loaded", slot); flash_title(m); cur_slot = slot; }
     free(b);
 }
 
@@ -455,7 +489,8 @@ static void fail_box(const char *msg) {
 #include "menufont.h"
 enum { M_RESUME, M_SAVE, M_LOAD, M_VIEW, M_LAYOUT, M_FULL, M_VOL, M_CONTROLS, M_LAUNCHER, M_QUIT };
 enum { MA_NONE, MA_CLOSE, MA_SAVE, MA_LOAD, MA_VIEW_NEXT, MA_VIEW_PREV, MA_LAYOUT, MA_FULL, MA_LAUNCHER, MA_QUIT };
-static int menu_open, menu_sel, menu_page;       /* page 0 = menu, 1 = controls */
+static int menu_open, menu_sel, menu_page;       /* page 0 = menu, 1 = controls, 2 = save slots, 3 = load slots */
+static int slot_sel, menu_slot;
 static int volume = 100;                         /* percent */
 static int g_fullscreen;
 static int menu_items[12], menu_n;
@@ -491,6 +526,16 @@ static void menu_label(int id, char *b, size_t n) {
 }
 /* a key while the menu is open; returns an action for main() to carry out */
 static int menu_key(SDL_Scancode s) {
+    if (menu_page == 2 || menu_page == 3) {                          /* picking a save slot */
+        switch (s) {
+        case SDL_SCANCODE_UP: case SDL_SCANCODE_W: case SDL_SCANCODE_KP_8: slot_sel = (slot_sel + NSLOTS - 1) % NSLOTS; return MA_NONE;
+        case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: case SDL_SCANCODE_KP_2: slot_sel = (slot_sel + 1) % NSLOTS; return MA_NONE;
+        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
+            menu_slot = slot_sel + 1; { int a = menu_page == 2 ? MA_SAVE : MA_LOAD; menu_page = 0; return a; }
+        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE: menu_page = 0; return MA_NONE;
+        default: return MA_NONE;
+        }
+    }
     if (menu_page) { menu_page = 0; return MA_NONE; }              /* any key leaves the controls page */
     int id = menu_items[menu_sel], dir = 0;
     switch (s) {
@@ -517,8 +562,8 @@ static int menu_key(SDL_Scancode s) {
     if (dir != 2) return MA_NONE;
     switch (id) {
     case M_RESUME: return MA_CLOSE;
-    case M_SAVE: return MA_SAVE;
-    case M_LOAD: return MA_LOAD;
+    case M_SAVE: if (net_mode) return MA_SAVE; menu_page = 2; slot_sel = cur_slot - 1; return MA_NONE;
+    case M_LOAD: if (net_mode) return MA_LOAD; menu_page = 3; slot_sel = cur_slot - 1; return MA_NONE;
     case M_CONTROLS: menu_page = 1; return MA_NONE;
     case M_LAUNCHER: return MA_LAUNCHER;
     case M_QUIT: return MA_QUIT;
@@ -564,6 +609,22 @@ static const uint32_t *menu_draw(const uint32_t *pix, int W, int H) {
         "Pad       Start = 1 or menu, Back = 2",
         "",
         "Any key to go back", NULL };
+    if (menu_page == 2 || menu_page == 3) {
+        int bw = 44 * MF_W + 16, bh = (NSLOTS + 3) * MF_H + 16, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
+        if (bw > W - 4) { bw = W - 4; x0 = 2; }
+        mbox(buf, W, H, x0, y0, bw, bh);
+        mtext(buf, W, H, x0 + 8, y0 + 6, menu_page == 2 ? "SAVE GAME - pick a slot" : "LOAD GAME - pick a slot", 0xFFF0C050u);
+        for (int i = 0; i < NSLOTS; i++) {
+            char l[96]; slot_info(i + 1, l, sizeof l);
+            int y = y0 + 10 + (i + 1) * MF_H + 4;
+            if (i == slot_sel)
+                for (int yy = y - 1; yy < y + MF_H; yy++) for (int xx = x0 + 4; xx < x0 + bw - 4; xx++)
+                    if (xx >= 0 && xx < W && yy >= 0 && yy < H) buf[yy * W + xx] = 0xFF305080u;
+            mtext(buf, W, H, x0 + 10, y, l, i == slot_sel ? 0xFFFFFFFFu : 0xFFB8C0D0u);
+        }
+        mtext(buf, W, H, x0 + 8, y0 + bh - MF_H - 4, "Enter = choose   Esc = back", 0xFF8890A0u);
+        return buf;
+    }
     if (menu_page) {
         int n = 0, wmax = 0; while (ctl[n]) { int l = (int)strlen(ctl[n]); if (l > wmax) wmax = l; n++; }
         int bw = wmax * MF_W + 16, bh = n * MF_H + 12, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
@@ -697,6 +758,7 @@ int main(int argc, char **argv) {
     g_win = win; save_disk_crc = disk_crc;
     if (start_full) SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN_DESKTOP);
     snprintf(save_path, sizeof save_path, "%s/TimeBandit.sav", dir);
+    snprintf(save_dir, sizeof save_dir, "%s", dir);
     snprintf(nsave_path, sizeof nsave_path, "%s/TimeBandit-net.sav", dir);
 
     /* ---------------- network handshake ---------------- */
@@ -885,7 +947,7 @@ int main(int argc, char **argv) {
                 }
                 if (down && (s == SDL_SCANCODE_F5 || s == SDL_SCANCODE_F8)) {
                     if (net_mode) { if (s == SDL_SCANCODE_F5) net_save_request(frame, delay, rb_window); else net_load_request(frame, delay, rb_window); }
-                    else if (s == SDL_SCANCODE_F5) save_state_file(); else load_state_file();
+                    else if (s == SDL_SCANCODE_F5) save_state_file(cur_slot); else load_state_file(cur_slot);
                     continue;
                 }
                 if (e.key.repeat) continue;
@@ -908,9 +970,9 @@ int main(int argc, char **argv) {
             switch (a) {
             case MA_CLOSE: menu_open = 0; break;
             case MA_SAVE: menu_open = 0;
-                if (net_mode) net_save_request(frame, delay, rb_window); else save_state_file(); break;
+                if (net_mode) net_save_request(frame, delay, rb_window); else save_state_file(menu_slot); break;
             case MA_LOAD: menu_open = 0;
-                if (net_mode) net_load_request(frame, delay, rb_window); else load_state_file(); break;
+                if (net_mode) net_load_request(frame, delay, rb_window); else load_state_file(menu_slot); break;
             case MA_VIEW_NEXT: case MA_VIEW_PREV:
                 for (int tries = 0; tries < 5; tries++) {
                     view_size = (view_size + (a == MA_VIEW_NEXT ? 1 : 4)) % 5;
@@ -1058,8 +1120,8 @@ int main(int argc, char **argv) {
                 fclose(o); }
         }
         if (getenv("SAVETEST")) {
-            if (frame == 500) { save_state_file(); fprintf(stderr, "crc at save %08x\n", st_state_crc()); }
-            if (frame == 900) { fprintf(stderr, "crc before load %08x\n", st_state_crc()); load_state_file(); fprintf(stderr, "crc after load %08x\n", st_state_crc()); }
+            if (frame == 500) { save_state_file(1); fprintf(stderr, "crc at save %08x\n", st_state_crc()); }
+            if (frame == 900) { fprintf(stderr, "crc before load %08x\n", st_state_crc()); load_state_file(1); fprintf(stderr, "crc after load %08x\n", st_state_crc()); }
         }
         if (msg_until && SDL_GetTicks() > msg_until) {
             msg_until = 0;

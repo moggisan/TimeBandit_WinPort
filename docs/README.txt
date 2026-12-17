@@ -56,10 +56,12 @@ VIEWS
   screens (e.g. text scenes) are shown normally.
 
 SAVING
-  F5 saves the whole game exactly as it is, F8 puts you back there - at any
-  moment, even mid-fight. The save goes to TimeBandit.sav next to the exe
-  (one slot; F5 again overwrites it). A save only loads with the same disk
-  image it was made with.
+  There are five save slots. Esc -> Save game / Load game shows them, with
+  the date, number of players and Bandit 1's cubits for each. F5 and F8 are
+  quick save/load to the slot you last used (slot 1 to begin with). A save
+  stores the whole game exactly as it is - at any moment, even mid-fight.
+  Slot 1 is TimeBandit.sav next to the exe, the others TimeBandit-2.sav to
+  TimeBandit-5.sav. A save only loads with the same disk image it was made with.
 
   Network games: the HOST presses F5 and every PC saves the game at the same
   moment (to TimeBandit-net.sav). The host presses F8 to load: the host's
@@ -137,6 +139,7 @@ COMMAND LINE (optional - the launcher does all of this)
 
 CHANGES IN v0.9
   - In-game menu on Esc (also Start on a gamepad during play).
+  - Five save slots (one network save, as before).
   - 3-4 players on one PC with a four-way split screen (keyboard or gamepads).
   - Each player's own bandit is now drawn on top when bandits overlap.
   - Space now also reaches the game, so a P pause can be ended (it couldn't

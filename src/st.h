@@ -48,5 +48,6 @@ const uint32_t *st_display_framebuffer2(int *w, int *h);
 void st_set_four_players(int on);
 int  st_four_players_active(void);
 int  st_bandits_in_play(void);
+void st_game_info(int *level, int *players, long *score);
 void st_joy_ext(int port, uint8_t bits);   /* port 2 = Bandit 3, 3 = Bandit 4 */
 #endif

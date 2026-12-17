@@ -1922,3 +1922,13 @@ int st_bandits_in_play(void) {
     for (int i = 0; i < (p4_active() ? 4 : 2); i++) if (rd16(rec[i]) == 0) return 1;
     return 0;
 }
+
+/* for save slots: level number, bandits in play, Bandit 1's score (release v2.0 only) */
+void st_game_info(int *level, int *players, long *score) {
+    *level = *players = 0; *score = 0;
+    if (!ov_check_game()) return;
+    static const uint32_t rec[4] = { 0x2023A, 0x20344, 0x80000, 0x80200 };
+    *level = rd16(0x217B6);
+    for (int i = 0; i < (p4_active() ? 4 : 2); i++) if ((int16_t)rd16(rec[i]) >= 0) (*players)++;
+    *score = (long)rd32(0x2023A + 6);
+}
