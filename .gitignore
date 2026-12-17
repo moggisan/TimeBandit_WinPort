@@ -1,0 +1,17 @@
+# game data: never commit
+*.st
+*.stx
+*.ST
+*.STX
+*.TOS
+*.PRG
+TIMELORD.*
+# saves, settings, build output
+*.sav
+TimeBandit.ini
+*.o
+*.exe
+*.elf
+*.bin
+tbhl
+tbsdl

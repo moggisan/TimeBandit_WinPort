@@ -1,0 +1,926 @@
+/* Time Bandit native front-end (SDL2).
+ *
+ * Put TimeBandit.exe next to the Time Bandit v2.0 disk image (.stx).
+ * On first run TB.PRG and TIMELORD.HS are extracted from the image.
+ *
+ * Controls
+ *   Bandit 1 (ST joystick 2): arrow keys + Space / Ctrl, or first gamepad
+ *   Bandit 2 (ST joystick 1): numpad 8/4/6/2 + numpad 0, or second gamepad
+ *   Gamepad Start = "1", Back = "2" (start game)
+ *   All other keys go to the ST keyboard (1, 2, F1, F2, letters for high-score names)
+ *   Alt+Enter or F11 = fullscreen, F12 = quit
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+#include <SDL.h>
+#include <SDL_syswm.h>
+#include "st.h"
+#include "net.h"
+#include "launcher.h"
+
+/* pick the game program from a comma-separated name list */
+static int pick_prg(const char *names, char *out, size_t n) {
+    static const char *pref[] = { "BANDIT.TOS", "BANDIT.PRG", "TB.PRG", "TIMEBAND.PRG", NULL };
+    for (int i = 0; pref[i]; i++) {
+        const char *p = SDL_strcasestr(names, pref[i]);
+        if (p && (p == names || p[-1] == ',')) { snprintf(out, n, "%s", pref[i]); return 0; }
+    }
+    const char *p = names;
+    while (*p) {
+        const char *c = strchr(p, ','); size_t l = c ? (size_t)(c - p) : strlen(p);
+        if (l > 4 && (!SDL_strncasecmp(p + l - 4, ".PRG", 4) || !SDL_strncasecmp(p + l - 4, ".TOS", 4))) { snprintf(out, n, "%.*s", (int)l, p); return 0; }
+        if (!c) break; p = c + 1;
+    }
+    return -1;
+}
+
+static int file_exists(const char *p) { FILE *f = fopen(p, "rb"); if (f) { fclose(f); return 1; } return 0; }
+
+/* ---------------- key mapping SDL -> ST scancode ---------------- */
+static int st_scancode(SDL_Scancode s) {
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_9) return 0x02 + (s - SDL_SCANCODE_1);
+    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10) return 0x3B + (s - SDL_SCANCODE_F1);
+    static const unsigned char letters[26] = {
+        0x1E,0x30,0x2E,0x20,0x12,0x21,0x22,0x23,0x17,0x24,0x25,0x26,0x32,
+        0x31,0x18,0x19,0x10,0x13,0x1F,0x14,0x16,0x2F,0x11,0x2D,0x15,0x2C };
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return letters[s - SDL_SCANCODE_A];
+    switch (s) {
+    case SDL_SCANCODE_0: return 0x0B; case SDL_SCANCODE_ESCAPE: return 0x01;
+    case SDL_SCANCODE_SPACE: return 0x39;
+    case SDL_SCANCODE_MINUS: return 0x0C; case SDL_SCANCODE_EQUALS: return 0x0D;
+    case SDL_SCANCODE_BACKSPACE: return 0x0E; case SDL_SCANCODE_TAB: return 0x0F;
+    case SDL_SCANCODE_LEFTBRACKET: return 0x1A; case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
+    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return 0x1C;
+    case SDL_SCANCODE_SEMICOLON: return 0x27; case SDL_SCANCODE_APOSTROPHE: return 0x28;
+    case SDL_SCANCODE_GRAVE: return 0x29; case SDL_SCANCODE_LSHIFT: return 0x2A;
+    case SDL_SCANCODE_BACKSLASH: return 0x2B; case SDL_SCANCODE_COMMA: return 0x33;
+    case SDL_SCANCODE_PERIOD: return 0x34; case SDL_SCANCODE_SLASH: return 0x35;
+    case SDL_SCANCODE_RSHIFT: return 0x36; case SDL_SCANCODE_LALT: case SDL_SCANCODE_RALT: return 0x38;
+    case SDL_SCANCODE_CAPSLOCK: return 0x3A; case SDL_SCANCODE_HOME: return 0x47;
+    case SDL_SCANCODE_INSERT: return 0x52; case SDL_SCANCODE_DELETE: return 0x53;
+    case SDL_SCANCODE_PAGEUP: return 0x62; /* Help */
+    case SDL_SCANCODE_PAGEDOWN: return 0x61; /* Undo */
+    default: return 0;
+    }
+}
+
+/* joystick state: [0] = ST port 0 (Bandit 2), [1] = ST port 1 (Bandit 1) */
+static uint8_t kjoy[4], pjoy[4];
+static SDL_GameController *pads[4];
+/* local_multi: 3-4 players on this PC: gamepad n = Bandit n */
+
+static int local_multi;
+static int split_side = 1;   /* 4-way split: 1 = classic, status beside each view; 0 = wide views, status underneath */
+/* 3-4 players on one PC: W/A/S/D + Left Shift = Bandit 3, I/J/K/L + Right Shift = Bandit 4,
+ * while bandits are in play (so the letters still type names in the high-score table) */
+static int joy_key_multi(SDL_Scancode s, int down) {
+    struct { SDL_Scancode s; int port; uint8_t bit; } m[] = {
+        { SDL_SCANCODE_W, 2, JOY_UP }, { SDL_SCANCODE_S, 2, JOY_DOWN }, { SDL_SCANCODE_A, 2, JOY_LEFT },
+        { SDL_SCANCODE_D, 2, JOY_RIGHT }, { SDL_SCANCODE_LSHIFT, 2, JOY_FIRE },
+        { SDL_SCANCODE_I, 3, JOY_UP }, { SDL_SCANCODE_K, 3, JOY_DOWN }, { SDL_SCANCODE_J, 3, JOY_LEFT },
+        { SDL_SCANCODE_L, 3, JOY_RIGHT }, { SDL_SCANCODE_RSHIFT, 3, JOY_FIRE },
+    };
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
+        if (m[i].s == s) {
+            if (!down) { kjoy[m[i].port] &= ~m[i].bit; return st_bandits_in_play(); }
+            if (!st_bandits_in_play()) return 0;
+            kjoy[m[i].port] |= m[i].bit;
+            return 1;
+        }
+    return 0;
+}
+static int joy_key(SDL_Scancode s, int down) {
+    if (local_multi && joy_key_multi(s, down)) return 1;
+    struct { SDL_Scancode s; int port; uint8_t bit; } m[] = {
+        { SDL_SCANCODE_UP, 1, JOY_UP }, { SDL_SCANCODE_DOWN, 1, JOY_DOWN },
+        { SDL_SCANCODE_LEFT, 1, JOY_LEFT }, { SDL_SCANCODE_RIGHT, 1, JOY_RIGHT },
+        { SDL_SCANCODE_SPACE, 1, JOY_FIRE }, { SDL_SCANCODE_RCTRL, 1, JOY_FIRE },
+        { SDL_SCANCODE_LCTRL, 1, JOY_FIRE },
+        { SDL_SCANCODE_KP_8, 0, JOY_UP }, { SDL_SCANCODE_KP_2, 0, JOY_DOWN },
+        { SDL_SCANCODE_KP_4, 0, JOY_LEFT }, { SDL_SCANCODE_KP_6, 0, JOY_RIGHT },
+        { SDL_SCANCODE_KP_0, 0, JOY_FIRE }, { SDL_SCANCODE_KP_5, 0, JOY_DOWN },
+    };
+    for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
+        if (m[i].s == s) {
+            if (down) kjoy[m[i].port] |= m[i].bit; else kjoy[m[i].port] &= ~m[i].bit;
+            return s != SDL_SCANCODE_SPACE;   /* Space is also a key: it ends the P pause */
+        }
+    return 0;
+}
+
+static void poll_pads(void) {
+    for (int i = 0; i < 4; i++) {
+        uint8_t b = 0;
+        SDL_GameController *c = pads[i];
+        if (c) {
+            /* pjoy[0] = ST port 0 (Bandit 2), [1] = port 1 (Bandit 1), [2]/[3] = Bandits 3/4 */
+            int port = i == 0 ? 1 : i == 1 ? 0 : i;
+            Sint16 x = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
+            Sint16 y = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
+            if (y < -12000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP)) b |= JOY_UP;
+            if (y >  12000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_DOWN)) b |= JOY_DOWN;
+            if (x < -12000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_LEFT)) b |= JOY_LEFT;
+            if (x >  12000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_RIGHT)) b |= JOY_RIGHT;
+            if (SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_A) ||
+                SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ||
+                SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ||
+                SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) b |= JOY_FIRE;
+            pjoy[port] = b;
+        }
+    }
+}
+
+static void open_pads(void) {
+    for (int i = 0; i < 4; i++) { if (pads[i]) { SDL_GameControllerClose(pads[i]); pads[i] = NULL; } pjoy[i] = 0; }
+    int k = 0;
+    for (int i = 0; i < SDL_NumJoysticks() && k < 4; i++)
+        if (SDL_IsGameController(i)) pads[k++] = SDL_GameControllerOpen(i);
+}
+
+
+/* ---------------- local input collection ---------------- */
+static uint8_t pend_keys[64]; static int npend;
+static void push_key(int sc, int down) { if (npend < 64) pend_keys[npend++] = (uint8_t)(sc | (down ? 0 : 0x80)); }
+
+static uint32_t crc32_buf(const uint8_t *p, size_t n) {
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; i++) { c ^= p[i]; for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1; }
+    return ~c;
+}
+static uint32_t crc32_file(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    static uint8_t b[1 << 20]; size_t n = fread(b, 1, sizeof b, f); fclose(f);
+    return crc32_buf(b, n);
+}
+
+/* ---------------- lockstep state ---------------- */
+/* Players 0..nplayers-1 are Bandits 1..4; player 0 is the host. Every peer simulates the
+ * whole game from everyone's inputs. Joiners talk only to the host, which relays. */
+#define RING 512
+#define MAXP 4
+typedef struct { int frame; uint8_t joy, nk; uint8_t keys[32]; } input_t;
+static input_t pin[MAXP][RING], used_in[MAXP][RING];
+static int conf[MAXP];             /* all inputs of player p up to this frame have arrived */
+static int adv_of[MAXP];           /* each player's view of how far ahead it is */
+static int nplayers = 2, me;       /* how many play, and which one is us */
+static int rollback_from = -1;     /* earliest frame simulated with a wrong guess */
+static int cur_frame;              /* next frame to simulate */
+static int stat_rollbacks, stat_resim, stat_stalls;
+/* artificial latency for testing (NETLAG=ms) */
+typedef struct { Uint32 t; int from; uint8_t type; uint16_t len; uint8_t b[64]; } lagmsg_t;
+static lagmsg_t lagq[4096]; static int lag_h, lag_t; static int lag_ms;
+static uint32_t loc_crc[RING]; static int loc_crc_frame[RING];
+static uint32_t rem_crc[MAXP][RING]; static int rem_crc_frame[MAXP][RING];
+static int net_mode;          /* 0 off, 1 host, 2 client */
+static int net_desync, net_remote_gone;
+#define CRC_EVERY 100
+
+static int same_input(const input_t *a, const input_t *b) {
+    return a->joy == b->joy && a->nk == b->nk && !memcmp(a->keys, b->keys, a->nk);
+}
+static int min_remote_conf(void) {
+    int m = 0x7FFFFFFF;
+    for (int p = 0; p < nplayers; p++) if (p != me && conf[p] < m) m = conf[p];
+    return m;
+}
+/* host: pass a joiner's message on to the other joiners */
+static void relay(int from, uint8_t type, const uint8_t *b, uint16_t len) {
+    if (net_mode != 1) return;
+    for (int k = 0; k < nplayers - 1; k++) if (k != from) net_send_to(k, type, b, len);
+}
+/* ---- saving and loading in network games ----
+ * Every PC runs the same game, so a save is taken by all of them at the same frame, once that
+ * frame's inputs are confirmed everywhere. Loading: the host sends its save to everyone and all
+ * of them switch to it at the start of the same future frame. Only the host can save or load. */
+static int nsave_frame = -1;                 /* save the state at the start of this frame */
+static int nload_frame = -1;                 /* switch to the loaded state at the start of this frame */
+static uint8_t *nload_z; static uint32_t nload_zlen, nload_got, nload_rawlen; static int nload_hdr;
+static uint8_t *nload_state; static size_t nload_state_len;   /* the decoded state, kept for rollbacks */
+static uint32_t rd32le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+static void wr32le(uint8_t *p, uint32_t v) { p[0] = v; p[1] = v >> 8; p[2] = v >> 16; p[3] = v >> 24; }
+/* simple packing: most of the 1 MB of ST memory is zeros. [0][u32 n] = n zero bytes,
+ * [1][u16 n][n bytes] = literal bytes */
+static size_t pack(const uint8_t *in, size_t n, uint8_t *out) {
+    size_t i = 0, o = 0;
+    while (i < n) {
+        size_t z = 0; while (i + z < n && !in[i + z]) z++;
+        if (z >= 8 || i + z == n) { if (z) { out[o++] = 0; wr32le(out + o, (uint32_t)z); o += 4; i += z; } continue; }
+        size_t l = 0;
+        while (i + l < n && l < 65535) {
+            size_t zz = 0; while (i + l + zz < n && !in[i + l + zz] && zz < 8) zz++;
+            if (zz >= 8) break;
+            l += zz ? zz : 1;
+        }
+        if (l > 65535) l = 65535;
+        out[o++] = 1; out[o++] = l & 0xFF; out[o++] = l >> 8; memcpy(out + o, in + i, l); o += l; i += l;
+    }
+    return o;
+}
+static size_t unpack(const uint8_t *in, size_t n, uint8_t *out, size_t cap) {
+    size_t i = 0, o = 0;
+    while (i < n) {
+        if (in[i] == 0 && i + 5 <= n) { uint32_t z = rd32le(in + i + 1); if (o + z > cap) return 0; memset(out + o, 0, z); o += z; i += 5; }
+        else if (in[i] == 1 && i + 3 <= n) { size_t l = in[i + 1] | in[i + 2] << 8; if (i + 3 + l > n || o + l > cap) return 0;
+            memcpy(out + o, in + i + 3, l); o += l; i += 3 + l; }
+        else return 0;
+    }
+    return o;
+}
+static void handle_msg(int from, uint8_t type, const uint8_t *b, uint16_t len) {
+    if (type == MSG_SAVE && len >= 4 && net_mode == 2) { nsave_frame = (int)rd32le(b); return; }
+    if (type == MSG_LOAD && len >= 12 && net_mode == 2) {
+        nload_frame = (int)rd32le(b); nload_zlen = rd32le(b + 4); nload_rawlen = rd32le(b + 8); nload_hdr = 1;
+        free(nload_state); nload_state = NULL;
+        return;
+    }
+    if (type == MSG_LOADDATA && len >= 4 && net_mode == 2) {
+        uint32_t off = rd32le(b);
+        if (!nload_z) nload_z = malloc(4u << 20);
+        if (off == 0) nload_got = 0;
+        if (nload_z && off + (len - 4u) <= (4u << 20)) { memcpy(nload_z + off, b + 4, len - 4); nload_got += len - 4; }
+        return;
+    }
+    if (type == MSG_INPUT && len >= 8) {
+        int p = b[0];
+        int f = b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24;
+        if (p >= nplayers || p == me) return;
+        input_t *in = &pin[p][f % RING];
+        in->frame = f; in->joy = b[5]; in->nk = b[6] > 32 ? 32 : b[6];
+        adv_of[p] = (int8_t)b[7];
+        memcpy(in->keys, b + 8, in->nk);
+        if (f > conf[p]) conf[p] = f;            /* TCP keeps them in order */
+        /* already simulated this frame with a guess? */
+        if (f < cur_frame && used_in[p][f % RING].frame == f && !same_input(&used_in[p][f % RING], in))
+            if (rollback_from < 0 || f < rollback_from) rollback_from = f;
+        relay(from, type, b, len);
+    } else if (type == MSG_CRC && len >= 9) {
+        int p = b[0];
+        int f = b[1] | b[2] << 8 | b[3] << 16 | b[4] << 24;
+        uint32_t c = b[5] | b[6] << 8 | b[7] << 16 | (uint32_t)b[8] << 24;
+        if (p >= nplayers || p == me) return;
+        int slot = (f / CRC_EVERY) % RING;
+        rem_crc[p][slot] = c; rem_crc_frame[p][slot] = f;
+        relay(from, type, b, len);
+    } else if (type == MSG_BYE) { net_remote_gone = 1; relay(from, type, b, len); }
+}
+static int pump_net(int timeout_ms) {
+    uint8_t t, buf[8192]; uint16_t l;
+    int r = 0, nconn = net_mode == 1 ? nplayers - 1 : 1;
+    for (int k = 0; k < nconn; k++) {
+        int tmo = k == 0 ? timeout_ms : 0;
+        while ((r = net_recv_from(k, &t, buf, &l, tmo)) == 1) {
+            if (lag_ms && l <= 64 && t != MSG_BYE) {
+                lagmsg_t *q = &lagq[lag_h]; q->t = SDL_GetTicks(); q->from = k; q->type = t; q->len = l; memcpy(q->b, buf, l);
+                lag_h = (lag_h + 1) % 4096;
+            } else handle_msg(k, t, buf, l);
+            tmo = 0;
+        }
+        if (r < 0) return -1;
+    }
+    while (lag_t != lag_h && SDL_GetTicks() - lagq[lag_t].t >= (Uint32)lag_ms) {
+        handle_msg(lagq[lag_t].from, lagq[lag_t].type, lagq[lag_t].b, lagq[lag_t].len); lag_t = (lag_t + 1) % 4096;
+    }
+    return 0;   /* -1 = a connection closed */
+}
+static void send_all(uint8_t type, const void *b, uint16_t len) {
+    if (net_mode == 1) for (int k = 0; k < nplayers - 1; k++) net_send_to(k, type, b, len);
+    else net_send(type, b, len);
+}
+static void send_input(const input_t *in, int adv) {
+    uint8_t b[8 + 32];
+    b[0] = (uint8_t)me;
+    b[1] = in->frame; b[2] = in->frame >> 8; b[3] = in->frame >> 16; b[4] = in->frame >> 24;
+    b[5] = in->joy; b[6] = in->nk; b[7] = (uint8_t)(int8_t)(adv < -100 ? -100 : adv > 100 ? 100 : adv);
+    memcpy(b + 8, in->keys, in->nk);
+    send_all(MSG_INPUT, b, 8 + in->nk);
+}
+/* the input of player p for frame f: the real one if it has arrived, else a guess */
+static input_t input_for(int p, int f) {
+    if (pin[p][f % RING].frame == f) return pin[p][f % RING];
+    input_t g; memset(&g, 0, sizeof g); g.frame = f;
+    if (conf[p] >= 0) g.joy = pin[p][conf[p] % RING].joy;   /* assume they keep holding the stick */
+    return g;
+}
+/* apply frame f's inputs, in player order, identically on every machine */
+static void apply_frame_inputs(int f) {
+    input_t in[MAXP];
+    for (int p = 0; p < nplayers; p++) {
+        in[p] = input_for(p, f);
+        if (p != me) used_in[p][f % RING] = in[p];
+    }
+    for (int p = 0; p < nplayers; p++)
+        for (int i = 0; i < in[p].nk; i++) st_key(in[p].keys[i] & 0x7F, !(in[p].keys[i] & 0x80));
+    st_joy(1, in[0].joy);                       /* ST joystick 2 = Bandit 1 */
+    st_joy(0, in[1].joy);                       /* ST joystick 1 = Bandit 2 */
+    if (nplayers > 2) st_joy_ext(2, in[2].joy); /* Bandits 3 and 4 */
+    if (nplayers > 3) st_joy_ext(3, in[3].joy);
+}
+#define SNAPS 64
+static uint8_t *snap[SNAPS]; static size_t snap_len[SNAPS]; static int snap_frame[SNAPS];
+
+/* ---------------- save states (F5 / F8) ---------------- */
+static char save_path[1200]; static uint32_t save_disk_crc;
+static Uint32 msg_until; static SDL_Window *g_win;
+static void flash_title(const char *msg) { SDL_SetWindowTitle(g_win, msg); msg_until = SDL_GetTicks() + 2000; if (getenv("NETLOG")) fprintf(stderr, "%s\n", msg); }
+static void save_state_file(void) {
+    size_t cap = st_state_max(); uint8_t *b = malloc(cap);
+    size_t n = b ? st_save_state(b, cap) : 0;
+    FILE *f = n ? fopen(save_path, "wb") : NULL;
+    if (f) {
+        fwrite("TBSAV1\0\0", 1, 8, f); fwrite(&save_disk_crc, 1, 4, f); fwrite(b, 1, n, f); fclose(f);
+        flash_title("Time Bandit - game saved (F8 to load)");
+    } else flash_title("Time Bandit - couldn't save the game");
+    free(b);
+}
+static int min_remote_conf(void);
+static char nsave_path[1200];
+/* called every frame in a network game: take a pending save once its frame is final */
+static void net_save_poll(int frame) {
+    if (nsave_frame < 0 || frame < nsave_frame || min_remote_conf() < nsave_frame - 1) return;
+    int s = nsave_frame % SNAPS;
+    if (snap_frame[s] != nsave_frame) { nsave_frame = -1; flash_title("Time Bandit - couldn't save the game"); return; }
+    uint8_t *z = malloc(snap_len[s] + snap_len[s] / 2 + 64);
+    size_t zl = z ? pack(snap[s], snap_len[s], z) : 0;
+    FILE *f = zl ? fopen(nsave_path, "wb") : NULL;
+    if (f) {
+        uint8_t h[16]; memcpy(h, "TBNSV1", 6); h[6] = (uint8_t)nplayers; h[7] = 0;
+        memcpy(h + 8, &save_disk_crc, 4); wr32le(h + 12, (uint32_t)snap_len[s]);
+        fwrite(h, 1, 16, f); fwrite(z, 1, zl, f); fclose(f);
+        if (getenv("NETLOG")) fprintf(stderr, "[p%d] saved frame %d ramcrc %08x\n", me + 1, nsave_frame, st_ram_crc(snap[s]));
+        flash_title(net_mode == 1 ? "Time Bandit - network game saved on every PC (F8 loads it)" : "Time Bandit - the host saved the game");
+    } else flash_title("Time Bandit - couldn't save the game");
+    free(z);
+    nsave_frame = -1;
+}
+static void net_save_request(int frame, int delay, int rb) {
+    if (net_mode != 1) { flash_title("Time Bandit - only the host can save or load a network game"); return; }
+    if (nsave_frame >= 0 || nload_frame >= 0) return;
+    nsave_frame = frame + delay + rb + 2;           /* a frame nobody has reached yet */
+    uint8_t m[4]; wr32le(m, (uint32_t)nsave_frame);
+    for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_SAVE, m, 4);
+}
+static void net_load_request(int frame, int delay, int rb) {
+    if (net_mode != 1) { flash_title("Time Bandit - only the host can save or load a network game"); return; }
+    if (nsave_frame >= 0 || nload_frame >= 0) return;
+    FILE *f = fopen(nsave_path, "rb");
+    if (!f) { flash_title("Time Bandit - no saved network game yet (F5 saves)"); return; }
+    uint8_t h[16]; size_t zl = 0; uint8_t *z = malloc(4u << 20);
+    if (fread(h, 1, 16, f) == 16 && z) zl = fread(z, 1, 4u << 20, f);
+    fclose(f);
+    uint32_t dc; memcpy(&dc, h + 8, 4);
+    if (!zl || memcmp(h, "TBNSV1", 6)) { flash_title("Time Bandit - network save file is damaged"); free(z); return; }
+    if (dc != save_disk_crc) { flash_title("Time Bandit - that save is from a different disk image"); free(z); return; }
+    if (h[6] != nplayers) {
+        char t[160]; snprintf(t, sizeof t, "Time Bandit - that save is from a %d-player game; this one has %d", h[6], nplayers);
+        flash_title(t); free(z); return; }
+    free(nload_state); nload_state = malloc(st_state_max());
+    nload_state_len = nload_state ? unpack(z, zl, nload_state, st_state_max()) : 0;
+    if (!nload_state_len || nload_state_len != rd32le(h + 12)) { flash_title("Time Bandit - network save file is damaged"); free(z); return; }
+    nload_frame = frame + delay + rb + 2;
+    uint8_t m[12]; wr32le(m, (uint32_t)nload_frame); wr32le(m + 4, (uint32_t)zl); wr32le(m + 8, (uint32_t)nload_state_len);
+    for (int k = 0; k < nplayers - 1; k++) {
+        net_send_to(k, MSG_LOAD, m, 12);
+        uint8_t ch[4 + 8000];
+        for (uint32_t off = 0; off < zl; off += 8000) {
+            uint32_t n = zl - off < 8000 ? zl - off : 8000;
+            wr32le(ch, off); memcpy(ch + 4, z + off, n);
+            net_send_to(k, MSG_LOADDATA, ch, (uint16_t)(4 + n));
+        }
+    }
+    free(z);
+    flash_title("Time Bandit - loading the saved network game on every PC...");
+}
+/* joiner: is the host's save complete? decode it once */
+static int net_load_ready(void) {
+    if (nload_state) return 1;
+    if (!nload_hdr || nload_got < nload_zlen || !nload_z) return 0;
+    nload_state = malloc(st_state_max());
+    nload_state_len = nload_state ? unpack(nload_z, nload_zlen, nload_state, st_state_max()) : 0;
+    if (nload_state_len != nload_rawlen) { nload_state_len = 0; return -1; }
+    return 1;
+}
+static void load_state_file(void) {
+    FILE *f = fopen(save_path, "rb");
+    if (!f) { flash_title("Time Bandit - no saved game yet (F5 saves)"); return; }
+    size_t cap = st_state_max() + 16; uint8_t *b = malloc(cap);
+    size_t n = fread(b, 1, cap, f); fclose(f);
+    uint32_t dc; memcpy(&dc, b + 8, 4);
+    if (n < 12 || memcmp(b, "TBSAV1", 6)) flash_title("Time Bandit - save file is damaged");
+    else if (dc != save_disk_crc) flash_title("Time Bandit - that save is from a different disk image");
+    else if (st_load_state(b + 12, n - 12)) flash_title("Time Bandit - save file is damaged");
+    else flash_title("Time Bandit - game loaded");
+    free(b);
+}
+
+static int from_launcher;
+static int view_size;   /* 0 original, 1 own (net), 2 full, 3 large, 4 wide */
+static const char *view_names[] = { "original view", "own view (single-player size)", "full screen view (20x12)",
+                                    "large view (28x18)", "widescreen view (40x20)" };
+static void apply_view(int nm) {
+    static const int cols[] = { 0, 11, 20, 28, 40 }, rows[] = { 0, 11, 12, 18, 20 };
+    int v = view_size;
+    if (v == 1 && !nm) v = 0;                      /* own view only means something in network games */
+    if (!nm && local_multi) { st_set_view(10, split_side ? 11 : 26, 11); return; }   /* 3-4 players on one PC: 4-way split */
+    if (!v && nm && nplayers > 2) v = 1;           /* 3-4 players: the split screen only shows bandits 1 and 2 */
+    if (!v) { st_set_view(0, 11, 11); return; }
+    int follow = nm ? me + 1 : 9;                  /* on one PC: only in 1-player games */
+    st_set_view(follow, cols[v], rows[v]);
+}
+static void net_title(SDL_Window *w) {
+    char t[160];
+    snprintf(t, sizeof t, "Time Bandit - %d-player network game (you are Bandit %d)", nplayers, me + 1);
+    SDL_SetWindowTitle(w, t);
+}
+/* after a network problem, go back to the launcher if that's how we were started */
+static void back_to_launcher(void) {
+#ifdef _WIN32
+    if (!from_launcher) return;
+    char exe[MAX_PATH]; STARTUPINFOA si; PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si); si.cb = sizeof si;
+    if (GetModuleFileNameA(NULL, exe, sizeof exe) &&
+        CreateProcessA(exe, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) { CloseHandle(pi.hProcess); CloseHandle(pi.hThread); }
+#endif
+}
+static void fail_box(const char *msg) {
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Time Bandit", msg, NULL);
+    if (net_mode) back_to_launcher();
+}
+
+int main(int argc, char **argv) {
+    char *base = SDL_GetBasePath();
+    char dir[1024]; snprintf(dir, sizeof dir, "%s", base ? base : "./");
+    size_t dl = strlen(dir); if (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) dir[dl - 1] = 0;
+    char prg[1100], img[1100] = "", names[2048] = "", pname[64] = "";
+    char join_host[256] = ""; int port = 26850, delay = 2, rb_window = 8, want_own = 0;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--host")) {
+            net_mode = 1;
+            if (i + 1 < argc && argv[i + 1][0] >= '0' && argv[i + 1][0] <= '9') port = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--join") && i + 1 < argc) {
+            net_mode = 2; snprintf(join_host, sizeof join_host, "%s", argv[++i]);
+            char *c = strrchr(join_host, ':'); if (c) { port = atoi(c + 1); *c = 0; }
+        } else if (!strcmp(argv[i], "--players") && i + 1 < argc) {
+            nplayers = atoi(argv[++i]); if (nplayers < 2) nplayers = 2; if (nplayers > 4) nplayers = 4;
+        } else if (!strcmp(argv[i], "--split") && i + 1 < argc) {
+            split_side = SDL_strcasecmp(argv[++i], "wide") != 0;
+        } else if (!strcmp(argv[i], "--view") && i + 1 < argc) {
+            const char *v = argv[++i];
+            want_own = !SDL_strcasecmp(v, "own") ? 1 : !SDL_strcasecmp(v, "full") ? 2 : !SDL_strcasecmp(v, "large") ? 3 :
+                       !SDL_strcasecmp(v, "wide") ? 4 : 0;
+        } else if (!strcmp(argv[i], "--rollback") && i + 1 < argc) {
+            rb_window = atoi(argv[++i]); if (rb_window < 0) rb_window = 0; if (rb_window > 30) rb_window = 30;
+        } else if (!strcmp(argv[i], "--delay") && i + 1 < argc) {
+            delay = atoi(argv[++i]); if (delay < 1) delay = 1; if (delay > 30) delay = 30;
+        } else if (argv[i][0] != '-') snprintf(img, sizeof img, "%s", argv[i]);
+    }
+    int start_full = 0;
+#ifdef _WIN32
+    /* double-clicked (or an image dropped on the exe): show the launcher */
+    if (argc == 1 || (argc == 2 && argv[1][0] != '-')) {
+        launch_opts_t lo; memset(&lo, 0, sizeof lo);
+        snprintf(lo.img, sizeof lo.img, "%s", img);
+        lo.port = 26850; lo.delay = 2; lo.rollback = 8;
+        if (!run_launcher(dir, &lo)) return 0;
+        from_launcher = 1;
+        snprintf(img, sizeof img, "%s", lo.img);
+        net_mode = lo.mode; port = lo.port; delay = lo.delay; rb_window = lo.rollback;
+        split_side = !lo.split_wide;
+        if (lo.mode != 2) nplayers = lo.players < 2 ? 2 : lo.players > 4 ? 4 : lo.players;
+        want_own = lo.own_view; start_full = lo.fullscreen;
+        snprintf(join_host, sizeof join_host, "%s", lo.host);
+    }
+#endif
+
+    /* disk image: argument, or first *.stx / *.st next to the exe */
+    if (!img[0]) {
+#ifdef _WIN32
+        static const char *pats[] = { "*.stx", "*.st", NULL };
+        for (int i = 0; pats[i] && !img[0]; i++) {
+            char pat[1100]; snprintf(pat, sizeof pat, "%s\\%s", dir, pats[i]);
+            WIN32_FIND_DATAA fd; HANDLE h = FindFirstFileA(pat, &fd);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    size_t L = strlen(fd.cFileName);
+                    int ok = (i == 0 && L > 4 && !SDL_strcasecmp(fd.cFileName + L - 4, ".stx")) ||
+                             (i == 1 && L > 3 && !SDL_strcasecmp(fd.cFileName + L - 3, ".st"));
+                    if (ok) { snprintf(img, sizeof img, "%s\\%s", dir, fd.cFileName); break; }
+                } while (FindNextFileA(h, &fd));
+                FindClose(h);
+            }
+        }
+#endif
+    }
+    if (img[0]) {
+        st_extract_files(img, dir, names, sizeof names);
+        pick_prg(names, pname, sizeof pname);
+    } else {
+        const char *cand[] = { "BANDIT.TOS", "BANDIT.PRG", "TB.PRG", NULL };
+        for (int i = 0; cand[i]; i++) { snprintf(prg, sizeof prg, "%s/%s", dir, cand[i]);
+            if (file_exists(prg)) { snprintf(pname, sizeof pname, "%s", cand[i]); break; } }
+    }
+    snprintf(prg, sizeof prg, "%s/%s", dir, pname);
+    if (!pname[0] || !file_exists(prg)) {
+        fail_box("Couldn't find the Time Bandit v2.0 disk image (.stx) next to TimeBandit.exe.");
+        return 1;
+    }
+    uint32_t disk_crc = img[0] ? crc32_file(img) : 0;
+    if (net_mode && !img[0]) { fail_box("Network play needs the Time Bandit v2.0 disk image (.stx) next to TimeBandit.exe."); return 1; }
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) < 0) return 1;
+    st_set_log(0);
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "0");
+    int ww = ST_W * 3, wh = ST_H * 3 * 6 / 5;
+#ifdef _WIN32
+    { HDC dc = GetDC(NULL); int dpi = GetDeviceCaps(dc, LOGPIXELSX); ReleaseDC(NULL, dc);
+      if (dpi > 96) { ww = ww * dpi / 96; wh = wh * dpi / 96; }
+      SDL_DisplayMode dm;
+      if (!SDL_GetDesktopDisplayMode(0, &dm) && (ww > dm.w * 9 / 10 || wh > dm.h * 9 / 10)) {
+          double k = (double)dm.h * 0.85 / wh; ww = (int)(ww * k); wh = (int)(wh * k); } }
+#endif
+    SDL_Window *win = SDL_CreateWindow("Time Bandit", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                       ww, wh, SDL_WINDOW_RESIZABLE);
+#ifdef _WIN32
+    { HICON ic = LoadIconA(GetModuleHandle(NULL), MAKEINTRESOURCEA(1));
+      SDL_SysWMinfo wi; SDL_VERSION(&wi.version);
+      if (ic && SDL_GetWindowWMInfo(win, &wi)) {
+          SendMessage(wi.info.win.window, WM_SETICON, ICON_BIG, (LPARAM)ic);
+          SendMessage(wi.info.win.window, WM_SETICON, ICON_SMALL, (LPARAM)ic); } }
+#endif
+    SDL_Renderer *ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+    if (!ren) ren = SDL_CreateRenderer(win, -1, 0);
+    SDL_RenderSetLogicalSize(ren, 1280, 960);
+    SDL_Texture *tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, ST_W, ST_H);
+    SDL_SetRenderDrawColor(ren, 0, 0, 0, 255); SDL_RenderClear(ren); SDL_RenderPresent(ren);
+    g_win = win; save_disk_crc = disk_crc;
+    if (start_full) SDL_SetWindowFullscreen(win, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    snprintf(save_path, sizeof save_path, "%s/TimeBandit.sav", dir);
+    snprintf(nsave_path, sizeof nsave_path, "%s/TimeBandit-net.sav", dir);
+
+    /* ---------------- network handshake ---------------- */
+    char hs_path[1200]; snprintf(hs_path, sizeof hs_path, "%s/TIMELORD.HS", dir);
+    if (net_mode) {
+        if (net_init()) { fail_box("Networking could not be started."); return 1; }
+        uint32_t dcrc = disk_crc;
+        char title[512];
+        if (net_mode == 1) {
+            me = 0;
+            if (net_listen(port)) { fail_box("Couldn't open the network port. Is another copy already hosting?"); return 1; }
+            char ips[256]; net_local_ips(ips, sizeof ips);
+            for (int joined = 0; joined < nplayers - 1; ) {
+                snprintf(title, sizeof title, "Time Bandit - waiting for %d more player%s on port %d   (your IP: %s)",
+                         nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s", port, ips[0] ? ips : "?");
+                SDL_SetWindowTitle(win, title);
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12)) {
+                    net_close(); SDL_Quit(); back_to_launcher(); return 0; }
+                SDL_RenderClear(ren); SDL_RenderPresent(ren);
+                int r = net_accept_poll(50);
+                if (r < 0) { fail_box("Network error while waiting for the other players."); return 1; }
+                if (!r) continue;
+                int k = r - 1;
+                uint8_t t, b[8192]; uint16_t l; int rr = 0;
+                for (int tries = 0; tries < 200 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
+                if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN3", 4)) {
+                    uint8_t w[11] = { 2 }; net_send_to(k, MSG_WELCOME, w, 11);     /* "wrong version" */
+                    net_close_conn(k);
+                    continue;                                                      /* keep waiting for the right one */
+                }
+                if (k != joined) { fail_box("Network error while players were joining."); return 1; }
+                uint32_t ccrc = b[4] | b[5] << 8 | b[6] << 16 | (uint32_t)b[7] << 24;
+                uint8_t w[11 + 4096];
+                w[0] = ccrc == dcrc ? 0 : 1; w[1] = (uint8_t)delay;
+                memcpy(w + 2, &dcrc, 4);
+                /* send our high-score table so all games start identical */
+                FILE *hf = fopen(hs_path, "rb"); int hl = 0;
+                if (hf) { hl = (int)fread(w + 11, 1, 4096, hf); fclose(hf); }
+                w[6] = hl & 0xFF; w[7] = hl >> 8; w[8] = (uint8_t)rb_window; w[9] = (uint8_t)(k + 1); w[10] = (uint8_t)nplayers;
+                net_send_to(k, MSG_WELCOME, w, 11 + hl);
+                if (ccrc != dcrc) { net_close_conn(k); continue; }                 /* they get told; we keep waiting */
+                joined++;
+            }
+            net_stop_listening();
+            for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_START, "", 0);
+        } else {
+            snprintf(title, sizeof title, "Time Bandit - connecting to %s:%d ...", join_host, port);
+            SDL_SetWindowTitle(win, title); SDL_PumpEvents();
+            if (net_connect(join_host, port, 10000)) { fail_box("Couldn't connect to the host. Check the IP address, that they're hosting, and the firewall."); return 1; }
+            uint8_t h[8] = { 'T', 'B', 'N', '3' }; memcpy(h + 4, &dcrc, 4);
+            net_send(MSG_HELLO, h, 8);
+            uint8_t t, b[8192]; uint16_t l; int r = 0;
+            for (int tries = 0; tries < 200 && (r = net_recv(&t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
+            if (r != 1 || t != MSG_WELCOME || l < 11 || b[0] == 2) { fail_box("The host didn't answer, or is running a different version of TimeBandit.exe."); return 1; }
+            if (b[0]) { fail_box("The host is using a different disk image. Everyone needs the same Time Bandit v2.0 .stx file."); return 1; }
+            delay = b[1]; rb_window = b[8]; me = b[9]; nplayers = b[10];
+            if (me < 1 || me >= nplayers || nplayers > MAXP) { fail_box("The host sent something this version doesn't understand."); return 1; }
+            int hl = b[6] | b[7] << 8;
+            /* play on a copy of the host's high-score table; ours stays untouched */
+            snprintf(hs_path, sizeof hs_path, "%s/TIMELORD.NET", dir);
+            remove(hs_path);
+            if (hl) { FILE *hf = fopen(hs_path, "wb"); if (hf) { fwrite(b + 11, 1, hl, hf); fclose(hf); } }
+            st_set_file_alias("TIMELORD.HS", hs_path);
+            /* wait for the rest of the players */
+            snprintf(title, sizeof title, "Time Bandit - you are Bandit %d; waiting for the other players to join...", me + 1);
+            SDL_SetWindowTitle(win, title);
+            for (;;) {
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12)) {
+                    net_send(MSG_BYE, "", 0); net_close(); SDL_Quit(); back_to_launcher(); return 0; }
+                SDL_RenderClear(ren); SDL_RenderPresent(ren);
+                r = net_recv(&t, b, &l, 50);
+                if (r < 0 || (r == 1 && t == MSG_BYE)) { fail_box("The host closed the game before it started."); return 1; }
+                if (r == 1 && t == MSG_START) break;
+            }
+        }
+        net_title(win);
+        for (int p = 0; p < MAXP; p++) for (int i = 0; i < RING; i++) {
+            pin[p][i].frame = used_in[p][i].frame = -1; rem_crc_frame[p][i] = -1; }
+        for (int i = 0; i < RING; i++) loc_crc_frame[i] = -1;
+        for (int p = 0; p < nplayers; p++) {
+            for (int f = 0; f < delay; f++) {   /* the first <delay> frames carry no input */
+                pin[p][f].frame = f; pin[p][f].nk = 0; pin[p][f].joy = 0; }
+            conf[p] = delay - 1;
+        }
+        for (int i = 0; i < SNAPS; i++) { snap[i] = malloc(st_state_max()); snap_frame[i] = -1; }
+        lag_ms = getenv("NETLAG") ? atoi(getenv("NETLAG")) : 0;
+    }
+
+    if (st_init(prg, dir, img[0] ? img : NULL)) { fail_box("Failed to load the game program."); return 1; }
+    if (nplayers > 2 && net_mode != 2 && !net_mode) local_multi = 1;
+    if ((net_mode || local_multi) && nplayers > 2) st_set_four_players(nplayers);
+    view_size = want_own;
+    apply_view(net_mode);
+
+    SDL_AudioSpec want = { 0 }, have;
+    want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 1024;
+    SDL_AudioDeviceID adev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (adev) SDL_PauseAudioDevice(adev, 0);
+    int rate = adev ? have.freq : 44100;
+
+    /* optional automated input for testing: NETAUTO=1 */
+    int autotest = getenv("NETAUTO") != NULL;
+    int stop_at = getenv("NETFRAMES") ? atoi(getenv("NETFRAMES")) : -1;
+    int nopace = getenv("NETFAST") != NULL;
+
+    open_pads();
+    if (local_multi) {
+        char t[200];
+        snprintf(t, sizeof t, "Time Bandit - %d players: arrows+Space, numpad, WASD+LShift, IJKL+RShift (or gamepads 1-4); press 2 to start",
+                 nplayers);
+        SDL_SetWindowTitle(win, t);
+    }
+    Uint64 freq = SDL_GetPerformanceFrequency(), next = SDL_GetPerformanceCounter();
+    const double frame_t = 1.0 / 50.0;
+    int running = 1, fullscreen = start_full, warned = 0;
+    double sample_acc = 0;
+    for (int frame = 0; running && !st_quit_requested(); frame++) {
+        SDL_Event e;
+        if (getenv("KEYTEST")) {   /* test hook: "frame:scancode:down,..." fakes SDL key events */
+            const char *p = getenv("KEYTEST");
+            while (*p) { int f, s, d, n = 0;
+                if (sscanf(p, "%d:%d:%d%n", &f, &s, &d, &n) != 3) break;
+                if (f == frame) { SDL_Event k; memset(&k, 0, sizeof k); k.type = d ? SDL_KEYDOWN : SDL_KEYUP;
+                    k.key.keysym.scancode = (SDL_Scancode)s; SDL_PushEvent(&k); }
+                p += n; if (*p == ',') p++; }
+        }
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_QUIT) running = 0;
+            else if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) open_pads();
+            else if (e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_CONTROLLERBUTTONUP) {
+                int down = e.type == SDL_CONTROLLERBUTTONDOWN;
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_START) push_key(0x02, down);
+                if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK)  push_key(0x03, down);
+            }
+            else if (e.type == SDL_KEYDOWN || e.type == SDL_KEYUP) {
+                int down = e.type == SDL_KEYDOWN;
+                SDL_Scancode s = e.key.keysym.scancode;
+                if (down && (s == SDL_SCANCODE_F11 || (s == SDL_SCANCODE_RETURN && (e.key.keysym.mod & KMOD_ALT)))) {
+                    fullscreen = !fullscreen;
+                    SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                    continue;
+                }
+                if (down && s == SDL_SCANCODE_F12) { running = 0; continue; }
+                if (down && s == SDL_SCANCODE_F9 && local_multi) {
+                    split_side = !split_side; apply_view(net_mode);
+                    flash_title(split_side ? "Time Bandit - split screen: status beside each view (F9 = wide views)"
+                                           : "Time Bandit - split screen: wide views, status underneath (F9 = status beside)");
+                    continue;
+                }
+                if (down && s == SDL_SCANCODE_F9) {
+                    view_size = (view_size + 1) % 5;
+                    if (view_size == 1 && !net_mode) view_size = 2;
+                    if (view_size == 0 && net_mode && nplayers > 2) view_size = 1;
+                    apply_view(net_mode);
+                    char t[160];
+                    if (view_size && !st_own_view_supported()) snprintf(t, sizeof t, "Time Bandit - bigger views need the Time Bandit v2.0 disk image (.stx)");
+                    else snprintf(t, sizeof t, "Time Bandit - %s (F9 = next)%s", view_names[view_size],
+                                  (!net_mode && view_size) ? " - applies to 1-player games" : "");
+                    flash_title(t);
+                    continue;
+                }
+                if (down && (s == SDL_SCANCODE_F5 || s == SDL_SCANCODE_F8)) {
+                    if (net_mode) { if (s == SDL_SCANCODE_F5) net_save_request(frame, delay, rb_window); else net_load_request(frame, delay, rb_window); }
+                    else if (s == SDL_SCANCODE_F5) save_state_file(); else load_state_file();
+                    continue;
+                }
+                if (e.key.repeat) continue;
+                if (joy_key(s, down)) continue;
+                /* Q abandons the game at once in the original; only let it through when nobody is
+                 * playing (title screen, high-score names), so it can't end a game by accident */
+                if (s == SDL_SCANCODE_Q && st_bandits_in_play()) {
+                    if (down) flash_title("Time Bandit - Q (abandon game) is disabled while playing");
+                    continue;
+                }
+                int sc = st_scancode(s);
+                if (sc) push_key(sc, down);
+            }
+        }
+        if (!running) break;
+        poll_pads();
+
+        if (autotest) {   /* deterministic per-side pseudo input */
+            uint32_t x = (uint32_t)(frame / 25) * 2654435761u ^ (uint32_t)me * 0x9E3779B9u;
+            uint8_t j = (uint8_t)("\x01\x02\x04\x08\x05\x09\x06\x0a"[(x >> 7) & 7] | ((x >> 20) & 1 ? 0x80 : 0));
+            kjoy[1] = frame > 400 ? j : 0;
+            if (net_mode != 2 && frame == 300) push_key(0x03, 1);   /* host presses "2" (two players) */
+            if (net_mode != 2 && frame == 305) push_key(0x03, 0);
+        }
+
+        if (!net_mode) {
+            for (int i = 0; i < npend; i++) st_key(pend_keys[i] & 0x7F, !(pend_keys[i] & 0x80));
+            npend = 0;
+            st_joy(0, kjoy[0] | pjoy[0]);
+            st_joy(1, kjoy[1] | pjoy[1]);
+            if (local_multi) { st_joy_ext(2, kjoy[2] | pjoy[2]); st_joy_ext(3, kjoy[3] | pjoy[3]); }
+        } else {
+            cur_frame = frame;
+            /* queue our input for frame + delay and send it right away */
+            input_t *li = &pin[me][(frame + delay) % RING];
+            li->frame = frame + delay;
+            li->joy = kjoy[0] | kjoy[1] | pjoy[0] | pjoy[1] | pjoy[2] | pjoy[3];
+            li->nk = npend > 32 ? 32 : npend;
+            memcpy(li->keys, pend_keys, li->nk);
+            memmove(pend_keys, pend_keys + li->nk, npend - li->nk); npend -= li->nk;
+            conf[me] = frame + delay;
+            int my_adv = frame - (min_remote_conf() - delay);
+            send_input(li, my_adv);
+            if (pump_net(0) < 0 || net_remote_gone) running = 0;
+
+            /* never guess further ahead than the rollback window: wait instead */
+            Uint32 waited = SDL_GetTicks(); int stalled = 0;
+            while (running && frame - min_remote_conf() > rb_window) {
+                stalled = 1;
+                if (pump_net(2) < 0 || net_remote_gone) { running = 0; break; }
+                SDL_PumpEvents();
+                if (SDL_GetTicks() - waited > 15000) { running = 0; break; }
+                if (SDL_GetTicks() - waited > 300) SDL_SetWindowTitle(win, "Time Bandit - waiting for the other players...");
+            }
+            if (stalled) stat_stalls++;
+            if (!running) {
+                fail_box(net_remote_gone ? "A player left the game." : "Lost connection to the other players.");
+                break;
+            }
+            if (SDL_GetTicks() - waited > 300 && !msg_until) net_title(win);
+
+            /* a guess turned out wrong: rewind to that frame and replay up to now */
+            if (rollback_from >= 0 && rollback_from < frame) {
+                int g0 = rollback_from; rollback_from = -1;
+                int s0 = g0 % SNAPS;
+                if (snap_frame[s0] == g0 && frame - g0 < SNAPS) {
+                    st_load_state(snap[s0], snap_len[s0]);
+                    stat_rollbacks++;
+                    st_own_view_suspend(1);
+                    for (int g = g0; g < frame; g++) {
+                        int s = g % SNAPS;
+                        if (g > g0 && g == nload_frame && nload_state) st_load_state(nload_state, nload_state_len);
+                        if (g > g0) { snap_len[s] = st_save_state(snap[s], st_state_max()); snap_frame[s] = g; }
+                        apply_frame_inputs(g);
+                        st_run_frame(); st_audio_discard();
+                        stat_resim++;
+                    }
+                    st_own_view_suspend(0);
+                }
+            }
+            rollback_from = -1;
+
+            /* a loaded network save takes over at its frame (wait for the data if needed) */
+            if (frame == nload_frame) {
+                Uint32 t0 = SDL_GetTicks(); int r;
+                while ((r = net_load_ready()) == 0 && running) {
+                    if (pump_net(5) < 0 || net_remote_gone || SDL_GetTicks() - t0 > 30000) { running = 0; break; }
+                    SDL_PumpEvents();
+                    SDL_SetWindowTitle(win, "Time Bandit - receiving the saved game...");
+                }
+                if (!running) { fail_box("Lost connection while loading the saved game."); break; }
+                if (r < 0 || st_load_state(nload_state, nload_state_len)) { fail_box("The saved game didn't arrive intact."); running = 0; break; }
+                flash_title("Time Bandit - saved network game loaded");
+                if (getenv("NETLOG")) fprintf(stderr, "[p%d] loaded at frame %d ramcrc %08x\n", me + 1, frame, st_ram_crc(nload_state));
+            }
+            if (nload_frame >= 0 && frame > nload_frame + SNAPS) {   /* rollbacks can't reach it any more */
+                nload_frame = -1; free(nload_state); nload_state = NULL; nload_hdr = 0; nload_got = 0;
+            }
+            /* snapshot, then run this frame with the best inputs we have */
+            { int s = frame % SNAPS; snap_len[s] = st_save_state(snap[s], st_state_max()); snap_frame[s] = frame; }
+            apply_frame_inputs(frame);
+        }
+
+        st_run_frame();
+
+        if (net_mode) net_save_poll(frame);
+        /* desync check on frames whose inputs are confirmed on both sides */
+        if (net_mode) {
+            static int next_chk = CRC_EVERY;
+            while (next_chk <= frame && next_chk <= min_remote_conf() + 1) {
+                int s = next_chk % SNAPS;
+                if (snap_frame[s] == next_chk) {
+                    uint32_t c = st_ram_crc(snap[s]);
+                    int slot = (next_chk / CRC_EVERY) % RING;
+                    loc_crc[slot] = c; loc_crc_frame[slot] = next_chk;
+                    uint8_t cb[9] = { (uint8_t)me, (uint8_t)next_chk, (uint8_t)(next_chk >> 8), (uint8_t)(next_chk >> 16), (uint8_t)(next_chk >> 24),
+                                      (uint8_t)c, (uint8_t)(c >> 8), (uint8_t)(c >> 16), (uint8_t)(c >> 24) };
+                    send_all(MSG_CRC, cb, 9);
+                    if (getenv("NETLOG")) fprintf(stderr, "[p%d] frame %d crc %08x\n", me + 1, next_chk, c);
+                }
+                next_chk += CRC_EVERY;
+            }
+        }
+        if (net_mode) for (int p = 0; p < nplayers; p++) if (p != me) for (int i = 0; i < RING; i++)
+            if (loc_crc_frame[i] >= 0 && loc_crc_frame[i] == rem_crc_frame[p][i]) {
+                if (loc_crc[i] != rem_crc[p][i]) net_desync = 1;
+                rem_crc_frame[p][i] = -1;
+            }
+        if (net_desync && !warned) {
+            warned = 1;
+            SDL_SetWindowTitle(win, "Time Bandit - OUT OF SYNC (restart all the games)");
+            if (getenv("NETLOG")) fprintf(stderr, "DESYNC detected\n");
+        }
+        if (getenv("NETSHOT") && frame % atoi(getenv("NETSHOT")) == 0 && frame) {
+            char nm[64]; snprintf(nm, sizeof nm, "shot_%05d.ppm", frame);
+            FILE *o = fopen(nm, "wb");
+            int sw, sh; const uint32_t *fb = st_display_framebuffer2(&sw, &sh);
+            if (o) { fprintf(o, "P6\n%d %d\n255\n", sw, sh);
+                for (int i = 0; i < sw * sh; i++) { uint8_t p[3] = { (uint8_t)(fb[i] >> 16), (uint8_t)(fb[i] >> 8), (uint8_t)fb[i] }; fwrite(p, 1, 3, o); }
+                fclose(o); }
+        }
+        if (getenv("SAVETEST")) {
+            if (frame == 500) { save_state_file(); fprintf(stderr, "crc at save %08x\n", st_state_crc()); }
+            if (frame == 900) { fprintf(stderr, "crc before load %08x\n", st_state_crc()); load_state_file(); fprintf(stderr, "crc after load %08x\n", st_state_crc()); }
+        }
+        if (msg_until && SDL_GetTicks() > msg_until) {
+            msg_until = 0;
+            if (net_mode) net_title(win); else SDL_SetWindowTitle(win, "Time Bandit");
+        }
+        if (stop_at >= 0 && frame >= stop_at) break;
+
+        sample_acc += rate * frame_t;
+        int ns = (int)sample_acc; sample_acc -= ns;
+        static int16_t abuf[4096];
+        if (ns > 4096) ns = 4096;
+        st_audio(abuf, ns, rate);
+        if (adev && SDL_GetQueuedAudioSize(adev) < (Uint32)(rate / 10) * 2)
+            SDL_QueueAudio(adev, abuf, ns * 2);
+
+        {
+            int fw, fh; const uint32_t *pix = st_display_framebuffer2(&fw, &fh);
+            static int tw = ST_W, th = ST_H;
+            if (fw != tw || fh != th) {
+                SDL_DestroyTexture(tex);
+                tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, fw, fh);
+                tw = fw; th = fh;
+                SDL_RenderSetLogicalSize(ren, fw * 4, fh * 4 * 6 / 5);   /* ST pixels are slightly tall */
+                if (!(SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_MAXIMIZED))) {
+                    int cw, chh; SDL_GetWindowSize(win, &cw, &chh);
+                    SDL_DisplayMode dm; int nh = (int)((double)cw * fh * 1.2 / fw), nw = cw;
+                    if (!SDL_GetDesktopDisplayMode(0, &dm) && nh > dm.h * 9 / 10) { nh = dm.h * 9 / 10; nw = (int)((double)nh * fw / (fh * 1.2)); }
+                    SDL_SetWindowSize(win, nw, nh);
+                }
+            }
+            SDL_UpdateTexture(tex, NULL, pix, fw * 4);
+        }
+        SDL_RenderClear(ren);
+        SDL_RenderCopy(ren, tex, NULL, NULL);
+        SDL_RenderPresent(ren);
+
+        if (net_mode && frame % 10 == 0) {
+            int my_adv = frame - (min_remote_conf() - delay), sum = 0;
+            for (int p = 0; p < nplayers; p++) if (p != me) sum += adv_of[p];
+            if ((my_adv - sum / (nplayers - 1)) / 2 >= 1) next += (Uint64)(frame_t * freq / 2);   /* slow down slightly */
+        }
+        if (nopace) continue;
+        next += (Uint64)(frame_t * freq);
+        Uint64 now = SDL_GetPerformanceCounter();
+        if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / freq));
+        else if (now - next > freq / 5) next = now;
+    }
+    if (net_mode) { send_all(MSG_BYE, "", 0); SDL_Delay(100); net_close(); }
+    if (getenv("NETLOG") && net_mode) fprintf(stderr, "[p%d] end, desync=%d rollbacks=%d resim_frames=%d stalls=%d\n",
+        me + 1, net_desync, stat_rollbacks, stat_resim, stat_stalls);
+    SDL_Quit();
+    return 0;
+}
