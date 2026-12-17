@@ -63,8 +63,10 @@ SAVING
   Slot 1 is TimeBandit.sav next to the exe, the others TimeBandit-2.sav to
   TimeBandit-5.sav. A save only loads with the same disk image it was made with.
 
-  Network games: the HOST presses F5 and every PC saves the game at the same
-  moment (to TimeBandit-net.sav). The host presses F8 to load: the host's
+  Network games have their own five slots (TimeBandit-net.sav,
+  TimeBandit-net-2.sav ...), picked the same way from the host's menu. When
+  the host saves, every PC saves the game at the same moment into that slot.
+  When the host loads, the host's
   save is sent to everyone and all the games jump back to it together, so
   joiners don't need the file. A network save only loads in a game with the
   same number of players (all of them connected). Joiners can't save or
@@ -139,7 +141,7 @@ COMMAND LINE (optional - the launcher does all of this)
 
 CHANGES IN v0.9
   - In-game menu on Esc (also Start on a gamepad during play).
-  - Five save slots (one network save, as before).
+  - Five save slots, for one-PC and network games.
   - 3-4 players on one PC with a four-way split screen (keyboard or gamepads).
   - Each player's own bandit is now drawn on top when bandits overlap.
   - Space now also reaches the game, so a P pause can be ended (it couldn't

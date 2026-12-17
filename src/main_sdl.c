@@ -200,6 +200,7 @@ static void relay(int from, uint8_t type, const uint8_t *b, uint16_t len) {
  * frame's inputs are confirmed everywhere. Loading: the host sends its save to everyone and all
  * of them switch to it at the start of the same future frame. Only the host can save or load. */
 static int nsave_frame = -1;                 /* save the state at the start of this frame */
+static int nsave_slot = 1;                   /* ... into this slot */
 static int nload_frame = -1;                 /* switch to the loaded state at the start of this frame */
 static uint8_t *nload_z; static uint32_t nload_zlen, nload_got, nload_rawlen; static int nload_hdr;
 static uint8_t *nload_state; static size_t nload_state_len;   /* the decoded state, kept for rollbacks */
@@ -234,7 +235,7 @@ static size_t unpack(const uint8_t *in, size_t n, uint8_t *out, size_t cap) {
     return o;
 }
 static void handle_msg(int from, uint8_t type, const uint8_t *b, uint16_t len) {
-    if (type == MSG_SAVE && len >= 4 && net_mode == 2) { nsave_frame = (int)rd32le(b); return; }
+    if (type == MSG_SAVE && len >= 4 && net_mode == 2) { nsave_frame = (int)rd32le(b); nsave_slot = len >= 5 ? b[4] : 1; return; }
     if (type == MSG_LOAD && len >= 12 && net_mode == 2) {
         nload_frame = (int)rd32le(b); nload_zlen = rd32le(b + 4); nload_rawlen = rd32le(b + 8); nload_hdr = 1;
         free(nload_state); nload_state = NULL;
@@ -356,8 +357,22 @@ static void save_state_file(int slot) {
     free(b);
 }
 /* one line describing a slot, for the menu */
+static void net_slot_path(int slot, char *out, size_t n);
 static void slot_info(int slot, char *out, size_t n) {
-    char path[1200]; slot_path(slot, path, sizeof path);
+    char path[1200];
+    if (net_mode) {
+        net_slot_path(slot, path, sizeof path);
+        FILE *nf = fopen(path, "rb");
+        if (!nf) { snprintf(out, n, "Slot %d   - empty -", slot); return; }
+        uint8_t h[32]; size_t r = fread(h, 1, 32, nf); fclose(nf);
+        if (r >= 32 && !memcmp(h, "TBNSV2", 6)) {
+            int64_t t; memcpy(&t, h + 16, 8); time_t tt = (time_t)t; struct tm *tm = localtime(&tt); char ts[40] = "";
+            if (tm) strftime(ts, sizeof ts, "%b %d %H:%M", tm);
+            snprintf(out, n, "Slot %d   %s  %dP  %lu cubits", slot, ts, h[6], (unsigned long)rd32le(h + 28));
+        } else snprintf(out, n, "Slot %d   %dP network game", slot, r > 6 ? h[6] : 2);
+        return;
+    }
+    slot_path(slot, path, sizeof path);
     FILE *f = fopen(path, "rb");
     if (!f) { snprintf(out, n, "Slot %d   - empty -", slot); return; }
     uint8_t h[28]; size_t r = fread(h, 1, 28, f); fclose(f);
@@ -371,6 +386,13 @@ static void slot_info(int slot, char *out, size_t n) {
 }
 static int min_remote_conf(void);
 static char nsave_path[1200];
+/* network save slots: slot 1 is TimeBandit-net.sav, the others TimeBandit-net-2.sav ...
+ * file: "TBNSV2", players, 0, disk crc u32, state length u32, time i64, level u16, 0 u16,
+ * score u32, then the packed state ("TBNSV1" files have only the first 16 bytes) */
+static void net_slot_path(int slot, char *out, size_t n) {
+    if (slot <= 1) snprintf(out, n, "%s", nsave_path);
+    else { snprintf(out, n, "%s", nsave_path); char *d = strrchr(out, '.'); if (d) snprintf(d, n - (d - out), "-%d.sav", slot); }
+}
 /* called every frame in a network game: take a pending save once its frame is final */
 static void net_save_poll(int frame) {
     if (nsave_frame < 0 || frame < nsave_frame || min_remote_conf() < nsave_frame - 1) return;
@@ -378,34 +400,47 @@ static void net_save_poll(int frame) {
     if (snap_frame[s] != nsave_frame) { nsave_frame = -1; flash_title("Time Bandit - couldn't save the game"); return; }
     uint8_t *z = malloc(snap_len[s] + snap_len[s] / 2 + 64);
     size_t zl = z ? pack(snap[s], snap_len[s], z) : 0;
-    FILE *f = zl ? fopen(nsave_path, "wb") : NULL;
+    char path[1200]; net_slot_path(nsave_slot, path, sizeof path);
+    FILE *f = zl ? fopen(path, "wb") : NULL;
     if (f) {
-        uint8_t h[16]; memcpy(h, "TBNSV1", 6); h[6] = (uint8_t)nplayers; h[7] = 0;
+        int lv, pl; long sc; st_game_info(&lv, &pl, &sc);
+        uint8_t h[32]; memset(h, 0, sizeof h); memcpy(h, "TBNSV2", 6); h[6] = (uint8_t)nplayers;
         memcpy(h + 8, &save_disk_crc, 4); wr32le(h + 12, (uint32_t)snap_len[s]);
-        fwrite(h, 1, 16, f); fwrite(z, 1, zl, f); fclose(f);
+        int64_t t = (int64_t)time(NULL); memcpy(h + 16, &t, 8);
+        h[24] = (uint8_t)lv; h[25] = (uint8_t)(lv >> 8); wr32le(h + 28, (uint32_t)sc);
+        fwrite(h, 1, 32, f); fwrite(z, 1, zl, f); fclose(f);
+        cur_slot = nsave_slot;
         if (getenv("NETLOG")) fprintf(stderr, "[p%d] saved frame %d ramcrc %08x\n", me + 1, nsave_frame, st_ram_crc(snap[s]));
-        flash_title(net_mode == 1 ? "Time Bandit - network game saved on every PC (F8 loads it)" : "Time Bandit - the host saved the game");
+        char m[120];
+        snprintf(m, sizeof m, net_mode == 1 ? "Time Bandit - network game saved in slot %d on every PC" : "Time Bandit - the host saved the game (slot %d)", nsave_slot);
+        flash_title(m);
     } else flash_title("Time Bandit - couldn't save the game");
     free(z);
     nsave_frame = -1;
 }
-static void net_save_request(int frame, int delay, int rb) {
+static void net_save_request(int frame, int delay, int rb, int slot) {
     if (net_mode != 1) { flash_title("Time Bandit - only the host can save or load a network game"); return; }
     if (nsave_frame >= 0 || nload_frame >= 0) return;
     nsave_frame = frame + delay + rb + 2;           /* a frame nobody has reached yet */
-    uint8_t m[4]; wr32le(m, (uint32_t)nsave_frame);
-    for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_SAVE, m, 4);
+    nsave_slot = slot;
+    uint8_t m[5]; wr32le(m, (uint32_t)nsave_frame); m[4] = (uint8_t)slot;
+    for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_SAVE, m, 5);
 }
-static void net_load_request(int frame, int delay, int rb) {
+static void net_load_request(int frame, int delay, int rb, int slot) {
     if (net_mode != 1) { flash_title("Time Bandit - only the host can save or load a network game"); return; }
     if (nsave_frame >= 0 || nload_frame >= 0) return;
-    FILE *f = fopen(nsave_path, "rb");
-    if (!f) { flash_title("Time Bandit - no saved network game yet (F5 saves)"); return; }
-    uint8_t h[16]; size_t zl = 0; uint8_t *z = malloc(4u << 20);
-    if (fread(h, 1, 16, f) == 16 && z) zl = fread(z, 1, 4u << 20, f);
+    char path[1200]; net_slot_path(slot, path, sizeof path);
+    FILE *f = fopen(path, "rb");
+    if (!f) { char m[120]; snprintf(m, sizeof m, "Time Bandit - network save slot %d is empty", slot); flash_title(m); return; }
+    uint8_t h[32]; size_t zl = 0; uint8_t *z = malloc(4u << 20);
+    if (fread(h, 1, 16, f) == 16 && z) {
+        if (!memcmp(h, "TBNSV2", 6) && fread(h + 16, 1, 16, f) != 16) zl = 0;
+        else zl = fread(z, 1, 4u << 20, f);
+    }
     fclose(f);
     uint32_t dc; memcpy(&dc, h + 8, 4);
-    if (!zl || memcmp(h, "TBNSV1", 6)) { flash_title("Time Bandit - network save file is damaged"); free(z); return; }
+    if (!zl || (memcmp(h, "TBNSV1", 6) && memcmp(h, "TBNSV2", 6))) { flash_title("Time Bandit - network save file is damaged"); free(z); return; }
+    cur_slot = slot;
     if (dc != save_disk_crc) { flash_title("Time Bandit - that save is from a different disk image"); free(z); return; }
     if (h[6] != nplayers) {
         char t[160]; snprintf(t, sizeof t, "Time Bandit - that save is from a %d-player game; this one has %d", h[6], nplayers);
@@ -562,8 +597,8 @@ static int menu_key(SDL_Scancode s) {
     if (dir != 2) return MA_NONE;
     switch (id) {
     case M_RESUME: return MA_CLOSE;
-    case M_SAVE: if (net_mode) return MA_SAVE; menu_page = 2; slot_sel = cur_slot - 1; return MA_NONE;
-    case M_LOAD: if (net_mode) return MA_LOAD; menu_page = 3; slot_sel = cur_slot - 1; return MA_NONE;
+    case M_SAVE: if (net_mode == 2) return MA_SAVE; menu_page = 2; slot_sel = cur_slot - 1; return MA_NONE;
+    case M_LOAD: if (net_mode == 2) return MA_LOAD; menu_page = 3; slot_sel = cur_slot - 1; return MA_NONE;
     case M_CONTROLS: menu_page = 1; return MA_NONE;
     case M_LAUNCHER: return MA_LAUNCHER;
     case M_QUIT: return MA_QUIT;
@@ -946,7 +981,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (down && (s == SDL_SCANCODE_F5 || s == SDL_SCANCODE_F8)) {
-                    if (net_mode) { if (s == SDL_SCANCODE_F5) net_save_request(frame, delay, rb_window); else net_load_request(frame, delay, rb_window); }
+                    if (net_mode) { if (s == SDL_SCANCODE_F5) net_save_request(frame, delay, rb_window, cur_slot); else net_load_request(frame, delay, rb_window, cur_slot); }
                     else if (s == SDL_SCANCODE_F5) save_state_file(cur_slot); else load_state_file(cur_slot);
                     continue;
                 }
@@ -970,9 +1005,9 @@ int main(int argc, char **argv) {
             switch (a) {
             case MA_CLOSE: menu_open = 0; break;
             case MA_SAVE: menu_open = 0;
-                if (net_mode) net_save_request(frame, delay, rb_window); else save_state_file(menu_slot); break;
+                if (net_mode) net_save_request(frame, delay, rb_window, menu_slot); else save_state_file(menu_slot); break;
             case MA_LOAD: menu_open = 0;
-                if (net_mode) net_load_request(frame, delay, rb_window); else load_state_file(menu_slot); break;
+                if (net_mode) net_load_request(frame, delay, rb_window, menu_slot); else load_state_file(menu_slot); break;
             case MA_VIEW_NEXT: case MA_VIEW_PREV:
                 for (int tries = 0; tries < 5; tries++) {
                     view_size = (view_size + (a == MA_VIEW_NEXT ? 1 : 4)) % 5;
