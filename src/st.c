@@ -1757,6 +1757,7 @@ static void ov_overlay_buf(int dx, int dy, const uint32_t *src, int w, int h) {
 /* a view is shown if it is recent, or if the game has stopped drawing altogether (paused,
  * "press spacebar") and it came from the last thing the game drew */
 static int ov_view_current(long f) {
+    if (f < 0) return 0;                         /* nothing rendered yet */
     if (frame_no - f <= 12) return 1;
     return frame_no - ov_hook_frame > 12 && f >= ov_hook_frame - 2;
 }
