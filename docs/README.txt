@@ -30,7 +30,7 @@ CONTROLS
   (abandon the game at once) is disabled while playing.
   High scores:   type your name, then Return.
   Esc = menu: resume, save/load, view or split layout, fullscreen, volume,
-        a controls card, quit to launcher, quit. Arrow keys / Enter (or a
+        gamepad assignment, a controls card, quit to launcher, quit. Arrow keys / Enter (or a
         gamepad's d-pad, A and B; Start opens it during play). It pauses a
         game on one PC; network games keep running.
   F5 = save game, F8 = load game (see SAVING below).
@@ -145,6 +145,9 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - Assign gamepads (Esc menu): each bandit in turn, press fire on the pad
+    that should drive it (Enter = no gamepad). Lasts while the pads stay
+    plugged in.
   - Network games: a player who drops out can rejoin; the game no longer
     ends for everyone.
   - F1/F2 controller settings are followed: Bandit 1's keys (arrows/pad 1) and

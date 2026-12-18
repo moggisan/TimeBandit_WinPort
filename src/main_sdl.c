@@ -120,13 +120,19 @@ static int joy_key(SDL_Scancode s, int down) {
     return 0;
 }
 
+/* which bandit each open gamepad drives (0 = none). By default the order Windows finds them;
+ * "Assign gamepads" in the menu changes it, remembered by joystick instance while plugged in. */
+static int pad_bandit[4];
+static SDL_JoystickID assign_inst[5] = { -1, -1, -1, -1, -1 };   /* [bandit] -> pad, -1 = default */
+static int assign_used;                                           /* an assignment has been made */
 static void poll_pads(void) {
+    memset(pjoy, 0, 4);
     for (int i = 0; i < 4; i++) {
         uint8_t b = 0;
         SDL_GameController *c = pads[i];
-        if (c) {
+        if (c && pad_bandit[i]) {
             /* pjoy[0] = ST port 0 (Bandit 2), [1] = port 1 (Bandit 1), [2]/[3] = Bandits 3/4 */
-            int port = i == 0 ? 1 : i == 1 ? 0 : i;
+            int bd = pad_bandit[i], port = bd == 1 ? 1 : bd == 2 ? 0 : bd - 1;
             Sint16 x = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTX);
             Sint16 y = SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_LEFTY);
             if (y < -12000 || SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_DPAD_UP)) b |= JOY_UP;
@@ -137,7 +143,7 @@ static void poll_pads(void) {
                 SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_B) ||
                 SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_X) ||
                 SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) b |= JOY_FIRE;
-            pjoy[port] = b;
+            pjoy[port] |= b;
         }
     }
 }
@@ -147,6 +153,18 @@ static void open_pads(void) {
     int k = 0;
     for (int i = 0; i < SDL_NumJoysticks() && k < 4; i++)
         if (SDL_IsGameController(i)) pads[k++] = SDL_GameControllerOpen(i);
+    for (int i = 0; i < 4; i++) {
+        pad_bandit[i] = 0;
+        if (!pads[i]) continue;
+        SDL_JoystickID id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i]));
+        if (assign_used) { for (int bd = 1; bd <= 4; bd++) if (assign_inst[bd] == id) pad_bandit[i] = bd; }
+        else pad_bandit[i] = i + 1;
+    }
+}
+static int pad_index_of(SDL_JoystickID id) {
+    for (int i = 0; i < 4; i++)
+        if (pads[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i])) == id) return i;
+    return -1;
 }
 
 
@@ -647,10 +665,24 @@ static void fail_box(const char *msg) {
 
 /* ---------------- in-game menu (Esc) ---------------- */
 #include "menufont.h"
-enum { M_RESUME, M_SAVE, M_LOAD, M_VIEW, M_LAYOUT, M_FULL, M_VOL, M_CONTROLS, M_LAUNCHER, M_QUIT };
+enum { M_RESUME, M_SAVE, M_LOAD, M_VIEW, M_LAYOUT, M_FULL, M_VOL, M_PADS, M_CONTROLS, M_LAUNCHER, M_QUIT };
 enum { MA_NONE, MA_CLOSE, MA_SAVE, MA_LOAD, MA_VIEW_NEXT, MA_VIEW_PREV, MA_LAYOUT, MA_FULL, MA_LAUNCHER, MA_QUIT };
 static int menu_open, menu_sel, menu_page;       /* page 0 = menu, 1 = controls, 2 = save slots, 3 = load slots */
 static int slot_sel, menu_slot;
+static int asg_bandit;                                    /* page 5: assigning gamepads, bandit being asked */
+static SDL_JoystickID asg_new[5];
+static int asg_count(void) { return local_multi ? nplayers : 2; }
+static void asg_start(void) { menu_page = 5; asg_bandit = 1; for (int i = 0; i < 5; i++) asg_new[i] = -1; }
+/* a gamepad pressed fire on the assignment page */
+static void asg_pad(SDL_JoystickID id) {
+    if (id != -2) for (int bd = 1; bd < asg_bandit; bd++) if (asg_new[bd] == id) return;   /* already given to an earlier bandit */
+    asg_new[asg_bandit] = id;
+    if (++asg_bandit > asg_count()) {
+        for (int i = 0; i < 5; i++) assign_inst[i] = asg_new[i];
+        assign_used = 1; open_pads(); menu_page = 0; menu_open = 0;   /* straight back to the game */
+        flash_title("Time Bandit - gamepads assigned");
+    }
+}
 static int volume = 100;                         /* percent */
 static int g_fullscreen;
 static int menu_items[12], menu_n;
@@ -662,6 +694,7 @@ static void menu_build(void) {
     menu_items[menu_n++] = local_multi ? M_LAYOUT : M_VIEW;
     menu_items[menu_n++] = M_FULL;
     menu_items[menu_n++] = M_VOL;
+    if (!net_mode) menu_items[menu_n++] = M_PADS;   /* network: every pad on this PC drives your bandit */
     menu_items[menu_n++] = M_CONTROLS;
 #ifdef _WIN32
     menu_items[menu_n++] = M_LAUNCHER;
@@ -679,6 +712,7 @@ static void menu_label(int id, char *b, size_t n) {
     case M_LAYOUT:   snprintf(b, n, "Layout:   < %s >", split_side ? "Classic split" : "Wide views"); break;
     case M_FULL:     snprintf(b, n, "Fullscreen:  %s", g_fullscreen ? "On" : "Off"); break;
     case M_VOL:      snprintf(b, n, "Volume:   < %d%% >", volume); break;
+    case M_PADS:     snprintf(b, n, "Assign gamepads"); break;
     case M_CONTROLS: snprintf(b, n, "Controls"); break;
     case M_LAUNCHER: snprintf(b, n, "Quit to launcher"); break;
     case M_QUIT:     snprintf(b, n, "Quit game"); break;
@@ -686,6 +720,11 @@ static void menu_label(int id, char *b, size_t n) {
 }
 /* a key while the menu is open; returns an action for main() to carry out */
 static int menu_key(SDL_Scancode s) {
+    if (menu_page == 5) {
+        if (s == SDL_SCANCODE_ESCAPE || s == SDL_SCANCODE_BACKSPACE) menu_page = 0;     /* cancel: keep the old one */
+        else if (s == SDL_SCANCODE_RETURN || s == SDL_SCANCODE_KP_ENTER || s == SDL_SCANCODE_SPACE) asg_pad(-2);  /* no gamepad */
+        return MA_NONE;
+    }
     if (menu_page == 2 || menu_page == 3) {                          /* picking a save slot */
         switch (s) {
         case SDL_SCANCODE_UP: case SDL_SCANCODE_W: case SDL_SCANCODE_KP_8: slot_sel = (slot_sel + NSLOTS - 1) % NSLOTS; return MA_NONE;
@@ -725,6 +764,7 @@ static int menu_key(SDL_Scancode s) {
     case M_SAVE: if (net_mode == 2) return MA_SAVE; menu_page = 2; slot_sel = cur_slot - 1; return MA_NONE;
     case M_LOAD: if (net_mode == 2) return MA_LOAD; menu_page = 3; slot_sel = cur_slot - 1; return MA_NONE;
     case M_CONTROLS: menu_page = 1; return MA_NONE;
+    case M_PADS: asg_start(); return MA_NONE;
     case M_LAUNCHER: return MA_LAUNCHER;
     case M_QUIT: return MA_QUIT;
     }
@@ -769,6 +809,25 @@ static const uint32_t *menu_draw(const uint32_t *pix, int W, int H) {
         "Pad       Start = 1 or menu, Back = 2",
         "",
         "Any key to go back", NULL };
+    if (menu_page == 5) {
+        char l[80];
+        int bw = 42 * MF_W + 16, bh = (asg_count() + 6) * MF_H + 16, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
+        if (bw > W - 4) { bw = W - 4; x0 = 2; }
+        mbox(buf, W, H, x0, y0, bw, bh);
+        mtext(buf, W, H, x0 + 8, y0 + 6, "ASSIGN GAMEPADS", 0xFFF0C050u);
+        snprintf(l, sizeof l, "Bandit %d: press fire on its gamepad", asg_bandit);
+        mtext(buf, W, H, x0 + 8, y0 + 6 + 2 * MF_H, l, 0xFFFFFFFFu);
+        for (int bd = 1; bd <= asg_count(); bd++) {
+            const char *who = bd >= asg_bandit ? "..." : asg_new[bd] == -2 ? "keyboard only" : NULL;
+            char nm[64] = "";
+            if (!who) { int i = pad_index_of(asg_new[bd]); const char *pn = i >= 0 ? SDL_GameControllerName(pads[i]) : NULL;
+                        snprintf(nm, sizeof nm, "%s", pn ? pn : "gamepad"); who = nm; }
+            snprintf(l, sizeof l, "Bandit %d   %.30s", bd, who);
+            mtext(buf, W, H, x0 + 8, y0 + 6 + (3 + bd) * MF_H, l, bd == asg_bandit ? 0xFFFFFFFFu : 0xFFB8C0D0u);
+        }
+        mtext(buf, W, H, x0 + 8, y0 + bh - MF_H - 4, "Enter = no gamepad   Esc = cancel", 0xFF8890A0u);
+        return buf;
+    }
     if (menu_page == 2 || menu_page == 3) {
         int bw = 44 * MF_W + 16, bh = (NSLOTS + 3) * MF_H + 16, x0 = (W - bw) / 2, y0 = (H - bh) / 2;
         if (bw > W - 4) { bw = W - 4; x0 = 2; }
@@ -1040,6 +1099,14 @@ int main(int argc, char **argv) {
     int stop_at = getenv("NETFRAMES") ? atoi(getenv("NETFRAMES")) : -1;
     int nopace = getenv("NETFAST") != NULL;
 
+    /* test hook: VPADS=n attaches n virtual gamepads; VPADBTN="frame:pad:button:down,..." presses
+     * their buttons, VPADAXIS="frame:pad:axis:value,..." moves their sticks */
+    static int vpad_dev[4] = { -1, -1, -1, -1 };
+    if (getenv("VPADS")) {
+        for (int i = 0; i < atoi(getenv("VPADS")) && i < 4; i++)
+            vpad_dev[i] = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, SDL_CONTROLLER_AXIS_MAX, SDL_CONTROLLER_BUTTON_MAX, 0);
+        SDL_PumpEvents();
+    }
     open_pads();
     if (local_multi) {
         char t[200];
@@ -1062,6 +1129,17 @@ int main(int argc, char **argv) {
                     k.key.keysym.scancode = (SDL_Scancode)s; SDL_PushEvent(&k); }
                 p += n; if (*p == ',') p++; }
         }
+        for (int pass = 0; pass < 2; pass++) {
+            const char *p = getenv(pass ? "VPADAXIS" : "VPADBTN");
+            while (p && *p) { int f, pd, bt, v, n = 0;
+                if (sscanf(p, "%d:%d:%d:%d%n", &f, &pd, &bt, &v, &n) != 4) break;
+                if (f == frame && pd >= 0 && pd < 4 && vpad_dev[pd] >= 0) {
+                    SDL_Joystick *j = SDL_JoystickFromInstanceID(SDL_JoystickGetDeviceInstanceID(vpad_dev[pd]));
+                    if (!j) for (int i = 0; i < 4; i++) if (pads[i] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pads[i])) == SDL_JoystickGetDeviceInstanceID(vpad_dev[pd])) j = SDL_GameControllerGetJoystick(pads[i]);
+                    if (j) { if (pass) SDL_JoystickSetVirtualAxis(j, bt, (Sint16)v); else SDL_JoystickSetVirtualButton(j, bt, (Uint8)v); }
+                }
+                p += n; if (*p == ',') p++; }
+        }
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) running = 0;
             else if (e.type == SDL_CONTROLLERDEVICEADDED || e.type == SDL_CONTROLLERDEVICEREMOVED) open_pads();
@@ -1069,6 +1147,11 @@ int main(int argc, char **argv) {
                 int down = e.type == SDL_CONTROLLERBUTTONDOWN;
                 if (menu_open) {                     /* the menu with a gamepad: d-pad, A = select, B/Start = close */
                     if (!down) continue;
+                    if (menu_page == 5) {
+                        int bt = e.cbutton.button;
+                        if (bt == SDL_CONTROLLER_BUTTON_A || bt == SDL_CONTROLLER_BUTTON_B || bt == SDL_CONTROLLER_BUTTON_X) asg_pad(e.cbutton.which);
+                        continue;
+                    }
                     SDL_Scancode k = SDL_SCANCODE_UNKNOWN;
                     switch (e.cbutton.button) {
                     case SDL_CONTROLLER_BUTTON_DPAD_UP: k = SDL_SCANCODE_UP; break;
