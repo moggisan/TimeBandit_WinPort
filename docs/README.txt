@@ -140,6 +140,9 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - F1/F2 controller settings are followed: Bandit 1's keys (arrows/pad 1) and
+    Bandit 2's (numpad/pad 2) go to whichever joystick that bandit is set to,
+    and the arrows work for the game's keyboard setting.
   - In-game menu on Esc (also Start on a gamepad during play).
   - Five save slots, for one-PC and network games.
   - 3-4 players on one PC with a four-way split screen (keyboard or gamepads).

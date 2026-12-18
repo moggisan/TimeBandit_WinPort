@@ -1932,3 +1932,11 @@ void st_game_info(int *level, int *players, long *score) {
     for (int i = 0; i < (p4_active() ? 4 : 2); i++) if ((int16_t)rd16(rec[i]) >= 0) (*players)++;
     *score = (long)rd32(0x2023A + 6);
 }
+
+/* the game's controller setting for bandit 1 or 2 (F1/F2 on the title screen):
+ * 0 keyboard (cursor keys + Space), 1 joystick port 0, 2 joystick port 1, 3 computer;
+ * -1 if not known (game not running yet) */
+int st_controller(int bandit) {
+    if (!ov_check_game() || bandit < 1 || bandit > 2) return -1;
+    return (int16_t)rd16((bandit == 1 ? 0x2023A : 0x20344) + 62);
+}

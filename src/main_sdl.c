@@ -54,6 +54,8 @@ static int st_scancode(SDL_Scancode s) {
     switch (s) {
     case SDL_SCANCODE_0: return 0x0B; case SDL_SCANCODE_ESCAPE: return 0x01;
     case SDL_SCANCODE_SPACE: return 0x39;
+    case SDL_SCANCODE_UP: return 0x48; case SDL_SCANCODE_DOWN: return 0x50;
+    case SDL_SCANCODE_LEFT: return 0x4B; case SDL_SCANCODE_RIGHT: return 0x4D;
     case SDL_SCANCODE_MINUS: return 0x0C; case SDL_SCANCODE_EQUALS: return 0x0D;
     case SDL_SCANCODE_BACKSPACE: return 0x0E; case SDL_SCANCODE_TAB: return 0x0F;
     case SDL_SCANCODE_LEFTBRACKET: return 0x1A; case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
@@ -110,7 +112,10 @@ static int joy_key(SDL_Scancode s, int down) {
     for (size_t i = 0; i < sizeof m / sizeof m[0]; i++)
         if (m[i].s == s) {
             if (down) kjoy[m[i].port] |= m[i].bit; else kjoy[m[i].port] &= ~m[i].bit;
-            return s != SDL_SCANCODE_SPACE;   /* Space is also a key: it ends the P pause */
+            /* Space and the arrows are also keys: Space ends the P pause, and the game's
+             * "keyboard" controller setting steers with the cursor keys */
+            return s != SDL_SCANCODE_SPACE && s != SDL_SCANCODE_UP && s != SDL_SCANCODE_DOWN &&
+                   s != SDL_SCANCODE_LEFT && s != SDL_SCANCODE_RIGHT;
         }
     return 0;
 }
@@ -309,6 +314,19 @@ static input_t input_for(int p, int f) {
     if (conf[p] >= 0) g.joy = pin[p][conf[p] % RING].joy;   /* assume they keep holding the stick */
     return g;
 }
+/* Bandit 1's player (arrows / pad 1) and Bandit 2's player (numpad / pad 2) are sent to whichever
+ * ST joystick port the game's controller setting for that bandit reads (F1/F2 on the title
+ * screen); before the game says, Bandit 1 = port 1 and Bandit 2 = port 0 as the game defaults */
+static void route_joys(uint8_t b1, uint8_t b2) {
+    uint8_t port[2] = { 0, 0 };
+    int t1 = st_controller(1), t2 = st_controller(2);
+    if (getenv("CTRLDBG") && (b1 || b2)) { static int last = -99; if (t1 * 10 + t2 != last) { last = t1 * 10 + t2; fprintf(stderr, "controllers b1=%d b2=%d\n", t1, t2); } }
+    if (t1 < 0) t1 = 2;
+    if (t2 < 0) t2 = 1;
+    if (t1 == 1) port[0] |= b1; else if (t1 == 2) port[1] |= b1;
+    if (t2 == 1) port[0] |= b2; else if (t2 == 2) port[1] |= b2;
+    st_joy(0, port[0]); st_joy(1, port[1]);
+}
 /* apply frame f's inputs, in player order, identically on every machine */
 static void apply_frame_inputs(int f) {
     input_t in[MAXP];
@@ -318,8 +336,7 @@ static void apply_frame_inputs(int f) {
     }
     for (int p = 0; p < nplayers; p++)
         for (int i = 0; i < in[p].nk; i++) st_key(in[p].keys[i] & 0x7F, !(in[p].keys[i] & 0x80));
-    st_joy(1, in[0].joy);                       /* ST joystick 2 = Bandit 1 */
-    st_joy(0, in[1].joy);                       /* ST joystick 1 = Bandit 2 */
+    route_joys(in[0].joy, in[1].joy);
     if (nplayers > 2) st_joy_ext(2, in[2].joy); /* Bandits 3 and 4 */
     if (nplayers > 3) st_joy_ext(3, in[3].joy);
 }
@@ -1039,8 +1056,7 @@ int main(int argc, char **argv) {
         if (!net_mode) {
             for (int i = 0; i < npend; i++) st_key(pend_keys[i] & 0x7F, !(pend_keys[i] & 0x80));
             npend = 0;
-            st_joy(0, kjoy[0] | pjoy[0]);
-            st_joy(1, kjoy[1] | pjoy[1]);
+            route_joys(kjoy[1] | pjoy[1], kjoy[0] | pjoy[0]);
             if (local_multi) { st_joy_ext(2, kjoy[2] | pjoy[2]); st_joy_ext(3, kjoy[3] | pjoy[3]); }
         } else {
             cur_frame = frame;
