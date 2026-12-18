@@ -190,15 +190,46 @@ static int net_desync, net_remote_gone;
 static int same_input(const input_t *a, const input_t *b) {
     return a->joy == b->joy && a->nk == b->nk && !memcmp(a->keys, b->keys, a->nk);
 }
+/* players who dropped out: from frame away_from[p] their bandit gets no input, until back_at[p]
+ * if they rejoin. Every PC applies the same frames, decided by the host. */
+static int away_from[MAXP] = { -1, -1, -1, -1 }, back_at[MAXP] = { -1, -1, -1, -1 };
+static int is_away(int p, int f) { return away_from[p] >= 0 && f >= away_from[p] && (back_at[p] < 0 || f < back_at[p]); }
+static int gone_now(int p) { return away_from[p] >= 0 && back_at[p] < 0; }
 static int min_remote_conf(void) {
     int m = 0x7FFFFFFF;
-    for (int p = 0; p < nplayers; p++) if (p != me && conf[p] < m) m = conf[p];
+    for (int p = 0; p < nplayers; p++) if (p != me && !gone_now(p) && conf[p] < m) m = conf[p];
     return m;
 }
+/* host: connection k is player k+1; live = playing, pending = rejoining, not yet sent the game */
+static int conn_live[3] = { 1, 1, 1 }, conn_pending[3];
+static int rejoin_frame = -1, rejoin_conn = -1;
 /* host: pass a joiner's message on to the other joiners */
 static void relay(int from, uint8_t type, const uint8_t *b, uint16_t len) {
     if (net_mode != 1) return;
-    for (int k = 0; k < nplayers - 1; k++) if (k != from) net_send_to(k, type, b, len);
+    for (int k = 0; k < nplayers - 1; k++) if (k != from && conn_live[k] && !conn_pending[k]) net_send_to(k, type, b, len);
+}
+static void flash_title(const char *msg);
+static void mark_away(int p, int f) {
+    away_from[p] = f; back_at[p] = -1;
+    if (f < cur_frame && (rollback_from < 0 || f < rollback_from)) rollback_from = f;   /* redo guessed frames */
+    char m[120]; snprintf(m, sizeof m, "Time Bandit - Bandit %d dropped out (they can rejoin)", p + 1); flash_title(m);
+}
+static void mark_back(int p, int r, int delay) {
+    back_at[p] = r;
+    for (int f = r; f < r + delay; f++) { input_t *in = &pin[p][f % RING]; memset(in, 0, sizeof *in); in->frame = f; }
+    conf[p] = r + delay - 1;
+    char m[120]; snprintf(m, sizeof m, "Time Bandit - Bandit %d is rejoining...", p + 1); flash_title(m);
+}
+static int g_delay = 2;
+/* host: a joiner's connection closed or they left: their bandit stands still from now on */
+static void host_player_dropped(int k) {
+    if (!conn_live[k]) return;
+    conn_live[k] = 0; conn_pending[k] = 0; net_close_conn(k);
+    if (rejoin_conn == k) { rejoin_conn = -1; rejoin_frame = -1; }
+    int p = k + 1, f = conf[p] + 1;
+    mark_away(p, f);
+    uint8_t m[5] = { (uint8_t)p, (uint8_t)f, (uint8_t)(f >> 8), (uint8_t)(f >> 16), (uint8_t)(f >> 24) };
+    relay(-1, MSG_AWAY, m, 5);
 }
 /* ---- saving and loading in network games ----
  * Every PC runs the same game, so a save is taken by all of them at the same frame, once that
@@ -274,12 +305,23 @@ static void handle_msg(int from, uint8_t type, const uint8_t *b, uint16_t len) {
         int slot = (f / CRC_EVERY) % RING;
         rem_crc[p][slot] = c; rem_crc_frame[p][slot] = f;
         relay(from, type, b, len);
-    } else if (type == MSG_BYE) { net_remote_gone = 1; relay(from, type, b, len); }
+    } else if (type == MSG_BYE) {
+        if (net_mode == 1) host_player_dropped(from);       /* a joiner left: the game goes on */
+        else net_remote_gone = 1;                           /* the host left: game over */
+    } else if (type == MSG_AWAY && len >= 5 && net_mode == 2) {
+        int p = b[0]; if (p < nplayers && p != me) mark_away(p, (int)rd32le(b + 1));
+    } else if (type == MSG_BACK && len >= 5 && net_mode == 2) {
+        int p = b[0]; if (p < nplayers && p != me) mark_back(p, (int)rd32le(b + 1), g_delay);
+    } else if (type == MSG_RESUME && len >= 12 && net_mode == 2) {
+        nload_frame = (int)rd32le(b); nload_zlen = rd32le(b + 4); nload_rawlen = rd32le(b + 8); nload_hdr = 1;
+        free(nload_state); nload_state = NULL;
+    }
 }
 static int pump_net(int timeout_ms) {
     uint8_t t, buf[8192]; uint16_t l;
     int r = 0, nconn = net_mode == 1 ? nplayers - 1 : 1;
     for (int k = 0; k < nconn; k++) {
+        if (net_mode == 1 && !conn_live[k]) continue;
         int tmo = k == 0 ? timeout_ms : 0;
         while ((r = net_recv_from(k, &t, buf, &l, tmo)) == 1) {
             if (lag_ms && l <= 64 && t != MSG_BYE) {
@@ -288,7 +330,7 @@ static int pump_net(int timeout_ms) {
             } else handle_msg(k, t, buf, l);
             tmo = 0;
         }
-        if (r < 0) return -1;
+        if (r < 0) { if (net_mode == 1) { host_player_dropped(k); continue; } return -1; }
     }
     while (lag_t != lag_h && SDL_GetTicks() - lagq[lag_t].t >= (Uint32)lag_ms) {
         handle_msg(lagq[lag_t].from, lagq[lag_t].type, lagq[lag_t].b, lagq[lag_t].len); lag_t = (lag_t + 1) % 4096;
@@ -296,7 +338,7 @@ static int pump_net(int timeout_ms) {
     return 0;   /* -1 = a connection closed */
 }
 static void send_all(uint8_t type, const void *b, uint16_t len) {
-    if (net_mode == 1) for (int k = 0; k < nplayers - 1; k++) net_send_to(k, type, b, len);
+    if (net_mode == 1) { for (int k = 0; k < nplayers - 1; k++) if (conn_live[k] && !conn_pending[k]) net_send_to(k, type, b, len); }
     else net_send(type, b, len);
 }
 static void send_input(const input_t *in, int adv) {
@@ -309,8 +351,9 @@ static void send_input(const input_t *in, int adv) {
 }
 /* the input of player p for frame f: the real one if it has arrived, else a guess */
 static input_t input_for(int p, int f) {
-    if (pin[p][f % RING].frame == f) return pin[p][f % RING];
     input_t g; memset(&g, 0, sizeof g); g.frame = f;
+    if (is_away(p, f)) return g;                                /* dropped out: stands still */
+    if (pin[p][f % RING].frame == f) return pin[p][f % RING];
     if (conf[p] >= 0) g.joy = pin[p][conf[p] % RING].joy;   /* assume they keep holding the stick */
     return g;
 }
@@ -478,6 +521,71 @@ static void net_load_request(int frame, int delay, int rb, int slot) {
     }
     free(z);
     flash_title("Time Bandit - loading the saved network game on every PC...");
+}
+/* host: a dropped player connecting again. They get their old bandit back: from frame R
+ * (a frame nobody has reached yet) their inputs count again, and once R is final the host
+ * sends them the game as it is at R plus everyone's inputs since. */
+static char g_hs_path[1200]; static uint32_t g_dcrc;
+static void send_input_of(int k, int q, int f) {
+    input_t *in = &pin[q][f % RING];
+    if (in->frame != f) return;
+    uint8_t b[8 + 32];
+    b[0] = (uint8_t)q; wr32le(b + 1, (uint32_t)f); b[5] = in->joy; b[6] = in->nk; b[7] = 0;
+    memcpy(b + 8, in->keys, in->nk);
+    net_send_to(k, MSG_INPUT, b, (uint16_t)(8 + in->nk));
+}
+static void host_rejoin_poll(int frame, int delay, int rb) {
+    if (net_mode != 1) return;
+    if (rejoin_conn < 0) {
+        int r = net_accept_poll(0);
+        if (r > 0) {
+            int k = r - 1, p = k + 1;
+            uint8_t t, b[8192]; uint16_t l; int rr = 0;
+            for (int tries = 0; tries < 60 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { }
+            uint8_t w[11 + 4096]; memset(w, 0, 11);
+            if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN3", 4)) w[0] = 2;
+            else if (rd32le(b + 4) != g_dcrc) w[0] = 1;
+            else if (p >= nplayers || !gone_now(p)) w[0] = 3;               /* nobody's place is free */
+            if (w[0]) { net_send_to(k, MSG_WELCOME, w, 11); net_close_conn(k); return; }
+            FILE *hf = fopen(g_hs_path, "rb"); int hl = 0;
+            if (hf) { hl = (int)fread(w + 11, 1, 4096, hf); fclose(hf); }
+            w[1] = (uint8_t)delay; memcpy(w + 2, &g_dcrc, 4); w[6] = hl & 0xFF; w[7] = hl >> 8;
+            w[8] = (uint8_t)rb; w[9] = (uint8_t)p; w[10] = (uint8_t)(nplayers | 0x80);   /* 0x80: rejoining */
+            net_send_to(k, MSG_WELCOME, w, 11 + hl);
+            int R = frame + delay + rb + 2;
+            mark_back(p, R, delay);
+            uint8_t m[5] = { (uint8_t)p }; wr32le(m + 1, (uint32_t)R);
+            relay(-1, MSG_BACK, m, 5);
+            conn_live[k] = 1; conn_pending[k] = 1; rejoin_conn = k; rejoin_frame = R;
+        }
+        return;
+    }
+    if (frame < rejoin_frame || min_remote_conf() < rejoin_frame - 1) return;
+    int k = rejoin_conn, R = rejoin_frame, s = R % SNAPS;
+    rejoin_conn = -1; rejoin_frame = -1;
+    if (snap_frame[s] != R) { host_player_dropped(k); return; }
+    uint8_t *z = malloc(snap_len[s] + snap_len[s] / 2 + 64);
+    size_t zl = z ? pack(snap[s], snap_len[s], z) : 0;
+    if (!zl) { free(z); host_player_dropped(k); return; }
+    uint8_t m[12]; wr32le(m, (uint32_t)R); wr32le(m + 4, (uint32_t)zl); wr32le(m + 8, (uint32_t)snap_len[s]);
+    net_send_to(k, MSG_RESUME, m, 12);
+    uint8_t ch[4 + 8000];
+    for (uint32_t off = 0; off < zl; off += 8000) {
+        uint32_t n = zl - off < 8000 ? (uint32_t)(zl - off) : 8000;
+        wr32le(ch, off); memcpy(ch + 4, z + off, n);
+        net_send_to(k, MSG_LOADDATA, ch, (uint16_t)(4 + n));
+    }
+    free(z);
+    for (int q = 0; q < nplayers; q++) {                 /* everyone else's state and inputs since R */
+        if (q == k + 1) continue;
+        if (away_from[q] >= 0) {
+            uint8_t a[5] = { (uint8_t)q }; wr32le(a + 1, (uint32_t)away_from[q]); net_send_to(k, MSG_AWAY, a, 5);
+            if (back_at[q] >= 0) { wr32le(a + 1, (uint32_t)back_at[q]); net_send_to(k, MSG_BACK, a, 5); }
+        }
+        int last = q == me ? conf[me] : conf[q];
+        for (int f = R; f <= last; f++) send_input_of(k, q, f);
+    }
+    conn_pending[k] = 0;
 }
 /* joiner: is the host's save complete? decode it once */
 static int net_load_ready(void) {
@@ -705,7 +813,7 @@ int main(int argc, char **argv) {
     char dir[1024]; snprintf(dir, sizeof dir, "%s", base ? base : "./");
     size_t dl = strlen(dir); if (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) dir[dl - 1] = 0;
     char prg[1100], img[1100] = "", names[2048] = "", pname[64] = "";
-    char join_host[256] = ""; int port = 26850, delay = 2, rb_window = 8, want_own = 0;
+    char join_host[256] = ""; int port = 26850, delay = 2, rb_window = 8, want_own = 0, rejoining = 0, start_frame = 0;
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--host")) {
@@ -855,7 +963,7 @@ int main(int argc, char **argv) {
                 if (ccrc != dcrc) { net_close_conn(k); continue; }                 /* they get told; we keep waiting */
                 joined++;
             }
-            net_stop_listening();
+            /* keep listening: a player who drops out can rejoin */
             for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_START, "", 0);
         } else {
             snprintf(title, sizeof title, "Time Bandit - connecting to %s:%d ...", join_host, port);
@@ -867,7 +975,8 @@ int main(int argc, char **argv) {
             for (int tries = 0; tries < 200 && (r = net_recv(&t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
             if (r != 1 || t != MSG_WELCOME || l < 11 || b[0] == 2) { fail_box("The host didn't answer, or is running a different version of TimeBandit.exe."); return 1; }
             if (b[0]) { fail_box("The host is using a different disk image. Everyone needs the same Time Bandit v2.0 .stx file."); return 1; }
-            delay = b[1]; rb_window = b[8]; me = b[9]; nplayers = b[10];
+            if (b[0] == 3) { fail_box("That game is already running and every bandit has a player."); return 1; }
+            delay = b[1]; rb_window = b[8]; me = b[9]; nplayers = b[10] & 0x7F; rejoining = (b[10] & 0x80) != 0;
             if (me < 1 || me >= nplayers || nplayers > MAXP) { fail_box("The host sent something this version doesn't understand."); return 1; }
             int hl = b[6] | b[7] << 8;
             /* play on a copy of the host's high-score table; ours stays untouched */
@@ -878,7 +987,7 @@ int main(int argc, char **argv) {
             /* wait for the rest of the players */
             snprintf(title, sizeof title, "Time Bandit - you are Bandit %d; waiting for the other players to join...", me + 1);
             SDL_SetWindowTitle(win, title);
-            for (;;) {
+            for (; !rejoining;) {
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12)) {
                     net_send(MSG_BYE, "", 0); net_close(); SDL_Quit(); back_to_launcher(); return 0; }
@@ -898,7 +1007,20 @@ int main(int argc, char **argv) {
             conf[p] = delay - 1;
         }
         for (int i = 0; i < SNAPS; i++) { snap[i] = malloc(st_state_max()); snap_frame[i] = -1; }
+        g_delay = delay; g_dcrc = dcrc; snprintf(g_hs_path, sizeof g_hs_path, "%s", hs_path);
         lag_ms = getenv("NETLAG") ? atoi(getenv("NETLAG")) : 0;
+        if (rejoining) {               /* the host sends the game as it is at a frame R, then everyone's inputs */
+            SDL_SetWindowTitle(win, "Time Bandit - rejoining the game...");
+            Uint32 t0 = SDL_GetTicks();
+            while (!nload_hdr) {
+                if (pump_net(20) < 0 || net_remote_gone || SDL_GetTicks() - t0 > 30000) { fail_box("Couldn't rejoin: lost the connection to the host."); return 1; }
+                SDL_PumpEvents();
+            }
+            start_frame = nload_frame;           /* the main loop loads the state at this frame */
+            for (int f = start_frame; f < start_frame + delay; f++) {
+                input_t *in = &pin[me][f % RING]; memset(in, 0, sizeof *in); in->frame = f; }
+            conf[me] = start_frame + delay - 1;
+        }
     }
 
     if (st_init(prg, dir, img[0] ? img : NULL)) { fail_box("Failed to load the game program."); return 1; }
@@ -930,7 +1052,7 @@ int main(int argc, char **argv) {
     int running = 1, fullscreen = start_full, warned = 0;
     SDL_Scancode pending_menu_key = SDL_SCANCODE_UNKNOWN;
     double sample_acc = 0;
-    for (int frame = 0; running && !st_quit_requested(); frame++) {
+    for (int frame = start_frame; running && !st_quit_requested(); frame++) {
         SDL_Event e;
         if (getenv("KEYTEST")) {   /* test hook: "frame:scancode:down,..." fakes SDL key events */
             const char *p = getenv("KEYTEST");
@@ -1077,6 +1199,7 @@ int main(int argc, char **argv) {
             while (running && frame - min_remote_conf() > rb_window) {
                 stalled = 1;
                 if (pump_net(2) < 0 || net_remote_gone) { running = 0; break; }
+                host_rejoin_poll(frame, delay, rb_window);
                 SDL_PumpEvents();
                 if (SDL_GetTicks() - waited > 15000) { running = 0; break; }
                 if (SDL_GetTicks() - waited > 300) SDL_SetWindowTitle(win, "Time Bandit - waiting for the other players...");
@@ -1133,7 +1256,7 @@ int main(int argc, char **argv) {
         int paused_by_menu = menu_open && !net_mode;
         if (!paused_by_menu) st_run_frame();
 
-        if (net_mode) net_save_poll(frame);
+        if (net_mode) { net_save_poll(frame); host_rejoin_poll(frame, delay, rb_window); }
         /* desync check on frames whose inputs are confirmed on both sides */
         if (net_mode) {
             static int next_chk = CRC_EVERY;
@@ -1214,8 +1337,9 @@ int main(int argc, char **argv) {
 
         if (net_mode && frame % 10 == 0) {
             int my_adv = frame - (min_remote_conf() - delay), sum = 0;
-            for (int p = 0; p < nplayers; p++) if (p != me) sum += adv_of[p];
-            if ((my_adv - sum / (nplayers - 1)) / 2 >= 1) next += (Uint64)(frame_t * freq / 2);   /* slow down slightly */
+            int cnt = 0;
+            for (int p = 0; p < nplayers; p++) if (p != me && !gone_now(p)) { sum += adv_of[p]; cnt++; }
+            if (cnt && (my_adv - sum / cnt) / 2 >= 1) next += (Uint64)(frame_t * freq / 2);   /* slow down slightly */
         }
         if (nopace) continue;
         next += (Uint64)(frame_t * freq);

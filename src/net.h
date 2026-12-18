@@ -5,7 +5,8 @@
 
 /* Minimal TCP transport with framed messages: [type u8][len u16 LE][payload]. */
 enum { MSG_HELLO = 1, MSG_WELCOME = 2, MSG_INPUT = 3, MSG_CRC = 4, MSG_BYE = 5, MSG_START = 6,
-       MSG_SAVE = 7, MSG_LOAD = 8, MSG_LOADDATA = 9 };
+       MSG_SAVE = 7, MSG_LOAD = 8, MSG_LOADDATA = 9,
+       MSG_AWAY = 10, MSG_BACK = 11, MSG_RESUME = 12 };
 
 int  net_init(void);
 int  net_listen(uint16_t port);                 /* 0 ok */

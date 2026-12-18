@@ -19,6 +19,8 @@ Windows SmartScreen may warn because the exe isn't signed: choose "More info" �
 - Small launcher window: pick the disk image, the number of players and the view
 - **Network play for 2–4 players** with rollback netcode (both PCs run the game and swap only
   controller input; wrong guesses are rewound and replayed)
+- **Drop-out and rejoin**: if a joiner disconnects the game carries on, and they can join again
+  to get their bandit back
 - **3 and 4 players**: two extra bandits added by patching the game while it runs. Network
   games give each player their own view; on one PC there is a four-way split screen
 - **Bigger views**: own view, 20×12, 28×18 and 40×20 tiles, drawn by the game's own renderer

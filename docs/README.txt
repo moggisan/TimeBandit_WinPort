@@ -85,8 +85,13 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
      can press it). In a 3- or 4-player game Bandits 3 and 4 join in too.
   The host is Bandit 1; joiners become Bandit 2, 3, 4 in the order they
   join (the title bar says which). Each of you plays with your own arrow
-  keys + Space (or a gamepad). If the connection fails or a player leaves,
-  everyone is taken back to the launcher.
+  keys + Space (or a gamepad).
+
+  If a joiner drops out (connection lost, game closed, PC crashed) the game
+  carries on without them: their bandit just stands still. They can rejoin
+  by joining the host again the normal way - they get their own bandit back,
+  exactly where it is now (everyone pauses for a moment while the host sends
+  them the game). If the host leaves, the game ends for everyone.
 
 3 AND 4 PLAYERS
   The original game only has two bandits; Bandits 3 and 4 are added by this
@@ -140,6 +145,8 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - Network games: a player who drops out can rejoin; the game no longer
+    ends for everyone.
   - F1/F2 controller settings are followed: Bandit 1's keys (arrows/pad 1) and
     Bandit 2's (numpad/pad 2) go to whichever joystick that bandit is set to,
     and the arrows work for the game's keyboard setting.
