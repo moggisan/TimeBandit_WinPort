@@ -46,8 +46,9 @@ VIEWS
     Large       - 28 x 18 tiles
     Widescreen  - 40 x 20 tiles
   Bigger views show more of the level - handy, but it does make the game
-  easier. Your status and the level name are shown in the bottom-left
-  corner. Levels smaller than the view are centred.
+  easier. Your status (cubits, lives, rank, carried item) and the level
+  name are shown in a thin bar under the view, so nothing covers the map.
+  Levels smaller than the view are centred.
   In network games each player picks their own view. On one PC, the bigger
   views apply to 1-player games (a shared 2-player game stays split screen).
   The views are drawn by the game's own graphics code in a throwaway copy
@@ -166,6 +167,8 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - Bigger views: the status and level name now sit in a thin bar under the
+    view instead of a see-through box over the bottom-left corner.
   - Network games go over UDP (direct and online), with TCP / WebSocket
     as an automatic fallback. Smoother on Wi-Fi and busy connections.
   - A player who holds everyone up for 5 seconds is dropped (and can rejoin)

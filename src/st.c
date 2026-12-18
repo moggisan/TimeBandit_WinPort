@@ -1730,30 +1730,6 @@ static void ov_render(void) {
     ov_view = ov_view_main; ov_panel = ov_panel_main;
 }
 
-/* screen to show: the big view with this player's status overlaid, or the real screen */
-static uint32_t ov_fb[OV_MAXW * 16 * OV_MAXH * 16];
-static void ov_overlay(int dx, int dy, int sx, int sy, int w, int h) {   /* copy real-screen pixels, darkened backing */
-    for (int y = 0; y < h; y++) {
-        if (dy + y < 0 || dy + y >= ov_vh) continue;
-        for (int x = 0; x < w; x++) {
-            if (dx + x < 0 || dx + x >= ov_vw) continue;
-            uint32_t c = fb[(sy + y) * ST_W + sx + x], *d = &ov_fb[(dy + y) * ov_vw + dx + x];
-            if ((c & 0xFFFFFF) == 0) *d = 0xFF000000u | ((*d >> 2) & 0x3F3F3F);
-            else *d = c;
-        }
-    }
-}
-static void ov_overlay_buf(int dx, int dy, const uint32_t *src, int w, int h) {
-    for (int y = 0; y < h; y++) {
-        if (dy + y < 0 || dy + y >= ov_vh) continue;
-        for (int x = 0; x < w; x++) {
-            if (dx + x < 0 || dx + x >= ov_vw) continue;
-            uint32_t c = src[y * w + x], *d = &ov_fb[(dy + y) * ov_vw + dx + x];
-            if ((c & 0xFFFFFF) == 0) *d = 0xFF000000u | ((*d >> 2) & 0x3F3F3F);
-            else *d = c;
-        }
-    }
-}
 /* a view is shown if it is recent, or if the game has stopped drawing altogether (paused,
  * "press spacebar") and it came from the last thing the game drew */
 static int ov_view_current(long f) {
@@ -1806,12 +1782,72 @@ static const uint32_t *split_display(int *w, int *h) {
         memcpy(split_fb + (2 * ch + 4 + y) * W + (W - ST_W) / 2, fb + (185 + y) * ST_W, ST_W * 4);
     *w = W; *h = H; return split_fb;
 }
+/* bottom HUD for the bigger views: the game draws the status block (cubits, lives, rank and
+ * carried item, one line each) as a 144 x 64 block, and the level name on the bottom line.
+ * Their lines are found by scanning for non-black rows (the 1- and 2-player blocks put them at
+ * different heights) and laid out in a fixed-height strip under the view, so nothing covers the
+ * map. Each line has a fixed slot, so the strip doesn't jump about as numbers and lives change. */
+typedef struct { int y0, y1, x0, x1; } hud_band_t;
+static int hud_bands(const uint32_t *src, int stride, int w, int h, hud_band_t *b, int max) {
+    int n = 0, in = 0;
+    for (int y = 0; y <= h; y++) {
+        int x0 = w, x1 = -1;
+        if (y < h) for (int x = 0; x < w; x++) if (src[y * stride + x] & 0xFFFFFF) { if (x < x0) x0 = x; x1 = x; }
+        if (x1 >= 0) {
+            if (!in) { if (n == max) break; b[n].y0 = y; b[n].x0 = x0; b[n].x1 = x1; in = 1; }
+            if (x0 < b[n].x0) b[n].x0 = x0;
+            if (x1 > b[n].x1) b[n].x1 = x1;
+            b[n].y1 = y;
+        } else if (in) { in = 0; n++; }
+    }
+    return n;
+}
+static uint32_t hud_out[OV_MAXW * 16 * (OV_MAXH * 16 + 32)];
+/* copy band b of src to (dx, dy) in hud_out (width W), at most maxw pixels wide */
+static void hud_put(const uint32_t *src, int stride, const hud_band_t *b, int W, int dx, int dy, int maxw) {
+    int bw = b->x1 - b->x0 + 1, bh = b->y1 - b->y0 + 1;
+    if (bw > maxw) bw = maxw;
+    if (bw <= 0 || bh > 16) return;
+    for (int y = 0; y < bh; y++) memcpy(hud_out + (dy + y) * W + dx, src + (b->y0 + y) * stride + b->x0, (size_t)bw * 4);
+}
+static const uint32_t *hud_display(const uint32_t *src, int stride, int *w, int *h) {
+    int W = ov_vw, one = W >= 600;                   /* 40-wide views: one line, else two */
+    int hh = one ? 20 : 26, H = ov_vh + hh;
+    memcpy(hud_out, ov_view, (size_t)W * ov_vh * 4);
+    for (int i = W * ov_vh; i < W * H; i++) hud_out[i] = 0xFF000000u;
+    for (int x = 0; x < W; x++) hud_out[ov_vh * W + x] = 0xFF404040u;          /* divider */
+    hud_band_t b[8], nm[2], *item = NULL, *txt[3] = { NULL, NULL, NULL };
+    int n = hud_bands(src, stride, 144, 64, b, 8), nt = 0;
+    for (int i = 0; i < n; i++) {
+        if (b[i].y1 - b[i].y0 >= 11) { if (!item) item = &b[i]; }          /* the item box */
+        else if (nt < 3) txt[nt++] = &b[i];                                 /* cubits, lives, rank */
+    }
+    int nn = hud_bands(fb + 184 * ST_W, ST_W, ST_W, 16, nm, 2);
+    int top = ov_vh + 1, right = W - 4;
+    if (item) {
+        int iw = item->x1 - item->x0 + 1, ih = item->y1 - item->y0 + 1;
+        hud_put(src, stride, item, W, W - 4 - iw, top + (hh - 1 - ih) / 2, iw);
+        right = W - 4 - iw - 8;
+    }
+    /* slots: cubits, lives, rank, level name */
+    int sx[4], sy[4];
+    if (one) { int r = top + 5; sx[0] = 4; sx[1] = 104; sx[2] = 240; sx[3] = 388; sy[0] = sy[1] = sy[2] = sy[3] = r; }
+    else     { int r1 = top + 3, r2 = top + 14;
+               sx[0] = 4; sy[0] = r1; sx[2] = 112; sy[2] = r1;      /* cubits, rank */
+               sx[1] = 4; sy[1] = r2; sx[3] = 140; sy[3] = r2; }    /* lives, name  */
+    for (int k = 0; k < 4; k++) {
+        hud_band_t *bb = k < 3 ? txt[k] : (nn ? &nm[0] : NULL);
+        if (!bb) continue;
+        int lim = right;                                   /* up to the next slot on the same line */
+        for (int j = 0; j < 4; j++) if (j != k && sy[j] == sy[k] && sx[j] > sx[k] && sx[j] - 8 < lim) lim = sx[j] - 8;
+        hud_put(k < 3 ? src : fb + 184 * ST_W, k < 3 ? stride : ST_W, bb, W, sx[k], sy[k], lim - sx[k]);
+    }
+    *w = W; *h = H; return hud_out;
+}
 const uint32_t *st_display_framebuffer2(int *w, int *h) {
     if (ov_follow == OV_SPLIT) return split_display(w, h);
     int fresh = ov_follow && ov_view_current(ov_frame);
     if (!fresh) { *w = ST_W; *h = ST_H; return fb; }
-    *w = ov_vw; *h = ov_vh;
-    memcpy(ov_fb, ov_view, (size_t)ov_vw * ov_vh * 4);
     if (ov_vw == 176 && ov_vh == 176 && ov_twop) {        /* classic own view: status beside it */
         static uint32_t out[ST_W * ST_H];
         memset(out, 0, sizeof out);
@@ -1822,12 +1858,11 @@ const uint32_t *st_display_framebuffer2(int *w, int *h) {
         for (int y = 184; y < 200; y++) memcpy(out + y * ST_W, fb + y * ST_W, ST_W * 4);
         *w = ST_W; *h = ST_H; return out;
     }
-    /* status block of this player and the level name, laid over the bottom-left */
-    if (ov_follow >= 3 && ov_panel_ok) ov_overlay_buf(4, ov_vh - 64 - 20, ov_panel[0], 144, 64);
-    else if (ov_twop) ov_overlay(4, ov_vh - 64 - 20, ov_follow == 1 ? 0 : 176, 112, 144, 64);
-    else         ov_overlay(4, ov_vh - 64 - 20, 176, 112, 144, 64);
-    ov_overlay(4, ov_vh - 18, 0, 184, ST_W < ov_vw - 8 ? ST_W : ov_vw - 8, 16);
-    return ov_fb;
+    /* this player's status block and the level name, as a strip under the view */
+    const uint32_t *src; int stride;
+    if (ov_follow >= 3 && ov_panel_ok) { src = ov_panel[0]; stride = 144; }
+    else { src = fb + 112 * ST_W + (ov_twop && ov_follow == 1 ? 0 : 176); stride = ST_W; }
+    return hud_display(src, stride, w, h);
 }
 const uint32_t *st_display_framebuffer(void) {
     int w, h; const uint32_t *p = st_display_framebuffer2(&w, &h);
