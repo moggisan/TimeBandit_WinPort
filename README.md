@@ -21,6 +21,10 @@ Windows SmartScreen may warn because the exe isn't signed: choose "More info" â†
   controller input; wrong guesses are rewound and replayed)
 - **Online play with a room code** through a small Cloudflare Worker relay (`relay/`), so nobody
   needs port forwarding; direct play by IP address is still there
+- **UDP networking** like most action games: each packet repeats the inputs not yet acknowledged, so
+  a lost packet costs nothing. Online games go through Cloudflare's TURN relay (the Worker only hands
+  out logins and introduces the players). TCP / WebSocket are automatic fallbacks
+- A player who stalls everyone for 5 seconds is dropped and can rejoin
 - **Drop-out and rejoin**: if a joiner disconnects the game carries on, and they can join again
   to get their bandit back
 - **3 and 4 players**: two extra bandits added by patching the game while it runs. Network
@@ -44,7 +48,7 @@ networking, 3â€“4 players).
 | Bandits 3 and 4: 68000 patches loaded into the game's memory at run time | `src/p4.s` |
 | Snapshots used by saves and rollback | `src/st.c`, `src/cpu_state.c` |
 | Front-end: SDL2 window, sound, gamepads, rollback netcode, save files | `src/main_sdl.c` |
-| TCP transport, and the relay transport (WebSocket: WinHTTP on Windows) | `src/net.c`, `src/ws.c` |
+| Network transports: UDP (direct or through Cloudflare TURN, with redundant inputs), TCP fallback, and the WebSocket relay (WinHTTP on Windows) | `src/net.c`, `src/udp.c`, `src/ws.c` |
 | Online relay: Cloudflare Worker + Durable Object per room | `relay/src/index.js` |
 | Win32 launcher | `src/launcher.c` |
 | Headless test runner (scripted input, screenshots, RAM dumps) | `src/main_headless.c` |

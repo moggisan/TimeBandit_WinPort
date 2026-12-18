@@ -30,25 +30,58 @@ export default {
 };
 
 export class Room {
-  constructor(state) { this.state = state; }
+  constructor(state, env) { this.state = state; this.env = env; }
 
   // who is connected, from the tags given when each socket was accepted
   host() { return this.state.getWebSockets("host")[0]; }
   joiner(slot) { return this.state.getWebSockets("j" + slot)[0]; }
 
+  // a login for Cloudflare's TURN relay, so the game itself can go over UDP; the WebSocket then only
+  // introduces the players. Sent to each socket as 0xFC "TURN" "host:port\nuser\npass" (empty: none)
+  async turnLogin() {
+    if (this.env.TURN_STATIC) return this.env.TURN_STATIC;               // local tests
+    if (!this.env.TURN_KEY_ID || !this.env.TURN_KEY_TOKEN) return "";
+    try {
+      const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${this.env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${this.env.TURN_KEY_TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ ttl: 43200 }),
+      });
+      if (!r.ok) return "";
+      const j = await r.json();
+      const list = Array.isArray(j.iceServers) ? j.iceServers : [j.iceServers];
+      for (const s of list) {
+        if (!s || !s.username) continue;
+        for (const u of [].concat(s.urls || [])) {
+          const m = /^turn:([^:?]+):(\d+)\?transport=udp$/.exec(u);
+          if (m) return `${m[1]}:${m[2]}\n${s.username}\n${s.credential}`;
+        }
+      }
+    } catch (e) {}
+    return "";
+  }
+  sendLogin(ws, login) {
+    const t = new TextEncoder().encode(login);
+    const out = new Uint8Array(5 + t.length); out.set([0xfc, 84, 85, 82, 78]); out.set(t, 5);
+    ws.send(out);
+  }
+
   async fetch(req) {
     const role = new URL(req.url).searchParams.get("role");
+    const login = await this.turnLogin();
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     if (role === "host") {
       if (this.host()) return new Response("this room already has a host", { status: 409 });
       this.state.acceptWebSocket(server, ["host"]);
+      this.sendLogin(server, login);
     } else {
       if (!this.host()) return new Response("no game in this room", { status: 404 });
       let slot = -1;
       for (let s = 0; s < SLOTS; s++) if (!this.joiner(s)) { slot = s; break; }
       if (slot < 0) return new Response("room full", { status: 409 });
       this.state.acceptWebSocket(server, ["j" + slot]);
+      this.sendLogin(server, login);
       this.host().send(new Uint8Array([slot, JOINED]));
     }
     return new Response(null, { status: 101, webSocket: client });

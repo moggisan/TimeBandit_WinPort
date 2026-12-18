@@ -30,6 +30,7 @@ const char *net_relay_error(void);
 int  net_send_all(uint8_t type, const void *p, uint16_t len);  /* host: to every joiner */
 void net_flush(int frame);       /* relay: sends batched inputs (call once a frame) */
 int  net_is_relay(void);
+const char *net_transport(void);   /* "UDP", "UDP via relay", "relay" or "TCP" */
 /* comma-separated local IPv4 addresses, for showing the host where to point the joiner */
 void net_local_ips(char *out, size_t n);
 

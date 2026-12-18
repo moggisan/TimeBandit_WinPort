@@ -79,12 +79,22 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
 
   Two ways to connect (the "Connection" choice in the launcher):
     Direct IP:     the host's PC must be reachable - fine on a home
-             network; over the internet the host forwards TCP port 26850.
-    Online relay:  no setup at all. The game goes through a small
-             relay on the internet. The host's window shows a 5-letter
+             network; over the internet the host forwards port 26850,
+             UDP and TCP, on their router.
+    Online relay:  no setup at all. The game goes through a relay on the
+             internet (Cloudflare). The host's window shows a 5-letter
              room code (also copied to the clipboard); the others choose
              Join, Online, and type the code. Adds a little lag (usually
              hidden by the game's input delay).
+
+  Both use UDP, like most action games: a lost packet is made up by the
+  next one instead of holding the game up. If UDP is blocked (some office
+  or school networks), the game falls back to TCP / a WebSocket by itself.
+  The title bar shows which one you are on: UDP, "UDP via relay", TCP or
+  relay.
+
+  If one player's connection stalls everyone for 5 seconds, the host drops
+  them so the others can play on; they can rejoin straight away.
 
   1. Host: in the launcher choose "Host a network game", pick 2, 3 or 4
      players, and press Host game. The launcher shows your IP address(es) -
@@ -142,7 +152,7 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
                    (about lag minus input delay). Raise it for a bad connection. 0 turns rollback off (lockstep: then raise
                    the input delay to 4-6 for internet play).
 
-  Over the internet the host must forward TCP port 26850 on their router
+  Over the internet the host must forward port 26850 (UDP and TCP) on their router
   (or use a VPN such as Tailscale/ZeroTier and join with that IP).
   The joiner plays on a copy of the host's high-score table (TIMELORD.NET);
   their own TIMELORD.HS is left alone.
@@ -156,6 +166,10 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - Network games go over UDP (direct and online), with TCP / WebSocket
+    as an automatic fallback. Smoother on Wi-Fi and busy connections.
+  - A player who holds everyone up for 5 seconds is dropped (and can rejoin)
+    instead of the game ending after 15 seconds.
   - Online games with a room code through a relay - no port forwarding.
   - Assign gamepads (Esc menu): each bandit in turn, press fire on the pad
     that should drive it (Enter = no gamepad). Lasts while the pads stay

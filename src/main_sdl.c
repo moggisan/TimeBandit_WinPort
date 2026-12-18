@@ -217,6 +217,7 @@ static int same_input(const input_t *a, const input_t *b) {
 static int away_from[MAXP] = { -1, -1, -1, -1 }, back_at[MAXP] = { -1, -1, -1, -1 };
 static int is_away(int p, int f) { return away_from[p] >= 0 && f >= away_from[p] && (back_at[p] < 0 || f < back_at[p]); }
 static int gone_now(int p) { return away_from[p] >= 0 && back_at[p] < 0; }
+static int net_lagged_out;
 static int min_remote_conf(void) {
     int m = 0x7FFFFFFF;
     for (int p = 0; p < nplayers; p++) if (p != me && !gone_now(p) && conf[p] < m) m = conf[p];
@@ -333,7 +334,7 @@ static void handle_msg(int from, uint8_t type, const uint8_t *b, uint16_t len) {
         relay(from, type, b, len);
     } else if (type == MSG_BYE) {
         if (net_mode == 1) host_player_dropped(from);       /* a joiner left: the game goes on */
-        else net_remote_gone = 1;                           /* the host left: game over */
+        else { net_remote_gone = 1; if (len >= 1 && b[0] == 'L') net_lagged_out = 1; }   /* the host left, or dropped us */
     } else if (type == MSG_AWAY && len >= 5 && net_mode == 2) {
         int p = b[0]; if (p < nplayers && p != me) mark_away(p, (int)rd32le(b + 1));
     } else if (type == MSG_BACK && len >= 5 && net_mode == 2) {
@@ -570,7 +571,7 @@ static void host_rejoin_poll(int frame, int delay, int rb) {
             uint8_t t, b[8192]; uint16_t l; int rr = 0;
             for (int tries = 0; tries < 60 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { }
             uint8_t w[11 + 4096]; memset(w, 0, 11);
-            if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN3", 4)) w[0] = 2;
+            if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN4", 4)) w[0] = 2;
             else if (rd32le(b + 4) != g_dcrc) w[0] = 1;
             else if (p >= nplayers || !gone_now(p)) w[0] = 3;               /* nobody's place is free */
             if (w[0]) { net_send_to(k, MSG_WELCOME, w, 11); net_close_conn(k); return; }
@@ -654,7 +655,7 @@ static void apply_view(int nm) {
 }
 static void net_title(SDL_Window *w) {
     char t[160];
-    snprintf(t, sizeof t, "Time Bandit - %d-player network game (you are Bandit %d)", nplayers, me + 1);
+    snprintf(t, sizeof t, "Time Bandit - %d-player network game (you are Bandit %d, %s)", nplayers, me + 1, net_transport());
     SDL_SetWindowTitle(w, t);
 }
 /* after a network problem, go back to the launcher if that's how we were started */
@@ -668,6 +669,7 @@ static void back_to_launcher(void) {
 #endif
 }
 static void fail_box(const char *msg) {
+    if (getenv("NETLOG")) fprintf(stderr, "[box] %s\n", msg);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Time Bandit", msg, NULL);
     if (net_mode) back_to_launcher();
 }
@@ -1046,7 +1048,7 @@ int main(int argc, char **argv) {
                 int k = r - 1;
                 uint8_t t, b[8192]; uint16_t l; int rr = 0;
                 for (int tries = 0; tries < 200 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
-                if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN3", 4)) {
+                if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN4", 4)) {
                     uint8_t w[11] = { 2 }; net_send_to(k, MSG_WELCOME, w, 11);     /* "wrong version" */
                     net_close_conn(k);
                     continue;                                                      /* keep waiting for the right one */
@@ -1080,7 +1082,7 @@ int main(int argc, char **argv) {
             SDL_SetWindowTitle(win, title); SDL_PumpEvents();
             if (net_connect(join_host, port, 10000)) { fail_box("Couldn't connect to the host. Check the IP address, that they're hosting, and the firewall."); return 1; }
             }
-            uint8_t h[8] = { 'T', 'B', 'N', '3' }; memcpy(h + 4, &dcrc, 4);
+            uint8_t h[8] = { 'T', 'B', 'N', '4' }; memcpy(h + 4, &dcrc, 4);
             net_send(MSG_HELLO, h, 8);
             uint8_t t, b[8192]; uint16_t l; int r = 0;
             for (int tries = 0; tries < 200 && (r = net_recv(&t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
@@ -1338,12 +1340,23 @@ int main(int argc, char **argv) {
                 if (pump_net(2) < 0 || net_remote_gone) { running = 0; break; }
                 host_rejoin_poll(frame, delay, rb_window);
                 SDL_PumpEvents();
+                /* host: a player who has held everyone up for 5 seconds is dropped (they can rejoin) */
+                if (net_mode == 1 && SDL_GetTicks() - waited > 5000) {
+                    int m = min_remote_conf();
+                    for (int k = 0; k < nplayers - 1; k++)
+                        if (conn_live[k] && !conn_pending[k] && !gone_now(k + 1) && conf[k + 1] == m) {
+                            net_send_to(k, MSG_BYE, "L", 1);
+                            host_player_dropped(k);
+                        }
+                    waited = SDL_GetTicks();
+                }
                 if (SDL_GetTicks() - waited > 15000) { running = 0; break; }
                 if (SDL_GetTicks() - waited > 300) SDL_SetWindowTitle(win, "Time Bandit - waiting for the other players...");
             }
             if (stalled) stat_stalls++;
             if (!running) {
-                fail_box(net_remote_gone ? "A player left the game." : "Lost connection to the other players.");
+                fail_box(net_lagged_out ? "Your connection fell too far behind, so the host dropped you from the game. You can rejoin it from the launcher."
+                         : net_remote_gone ? "A player left the game." : "Lost connection to the other players.");
                 break;
             }
             if (SDL_GetTicks() - waited > 300 && !msg_until) net_title(win);
@@ -1484,6 +1497,7 @@ int main(int argc, char **argv) {
         if (now < next) SDL_Delay((Uint32)((next - now) * 1000 / freq));
         else if (now - next > freq / 5) next = now;
     }
+    if (getenv("NETLOG") && net_mode) fprintf(stderr, "[p%d] transport %s\n", me + 1, net_transport());
     if (net_mode) { send_all(MSG_BYE, "", 0); SDL_Delay(100); net_close(); }
     if (getenv("NETLOG") && net_mode) fprintf(stderr, "[p%d] end, desync=%d rollbacks=%d resim_frames=%d stalls=%d\n",
         me + 1, net_desync, stat_rollbacks, stat_resim, stat_stalls);
