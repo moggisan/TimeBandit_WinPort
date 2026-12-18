@@ -4,8 +4,8 @@
 // and joiners open                                wss://<worker>/room/<CODE>?role=join
 // (a host gets a fresh code from GET /new).
 //
-// Every WebSocket message carries one game message (the game's own framing:
-// type u8, length u16 LE, payload). Messages between the room and the HOST have one
+// Every WebSocket message carries one or more game messages (the game's own framing:
+// type u8, length u16 LE, payload), batched to keep the message count down. Messages between the room and the HOST have one
 // extra byte in front: the joiner slot (0-2) the message is to or from. Slot 0xFF from
 // the host means "every joiner". The room also tells the host about joiners coming and
 // going with [slot, 0xFE] (joined) and [slot, 0xFD] (left).
@@ -72,6 +72,19 @@ export class Room {
       const out = new Uint8Array(data.length + 1);
       out[0] = slot; out.set(data, 1);
       this.host()?.send(out);
+      // controller inputs (type 3) and sync checks (type 4) also go straight to the other
+      // joiners, so they don't wait for the host to pass them on
+      const fwd = [];
+      for (let o = 0; o + 3 <= data.length; ) {
+        const n = 3 + (data[o + 1] | data[o + 2] << 8);
+        if (data[o] === 3 || data[o] === 4) fwd.push(data.subarray(o, o + n));
+        o += n;
+      }
+      if (fwd.length) {
+        let len = 0; for (const f of fwd) len += f.length;
+        const body = new Uint8Array(len); let p = 0; for (const f of fwd) { body.set(f, p); p += f.length; }
+        for (let s = 0; s < SLOTS; s++) if (s !== slot) this.joiner(s)?.send(body);
+      }
     }
   }
 

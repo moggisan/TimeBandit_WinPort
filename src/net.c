@@ -36,6 +36,7 @@ static uint8_t rbuf[NCONN][1 << 17]; static size_t rlen[NCONN];
  * connections. To the rest of the game it looks the same: connection k is joiner slot k. */
 static int relay;                       /* 0 direct, 1 relay host, 2 relay joiner */
 static int r_open[NCONN], r_dead[NCONN], r_closed, r_acc[16], r_nacc;
+static uint8_t r_out[NCONN + 1][16384]; static size_t r_outlen[NCONN + 1];   /* [NCONN] = to everyone */
 static void nap(void) {
 #ifdef _WIN32
     Sleep(1);
@@ -67,10 +68,37 @@ static int relay_open(const char *url, const char *code, const char *role, int t
     int r = ws_open(u, timeout_ms);
     if (r) return r;
     relay = role[0] == 'h' ? 1 : 2; r_closed = 0; r_nacc = 0;
+    for (int d = 0; d <= NCONN; d++) r_outlen[d] = 0;
     for (int k = 0; k < NCONN; k++) { r_open[k] = r_dead[k] = 0; rlen[k] = 0; }
     if (relay == 2) r_open[0] = 1;
     return 0;
 }
+/* outgoing batches: controller inputs and sync checks wait for net_flush(), which the game
+ * calls once a frame (sending every other frame); anything else goes at once, after them */
+static void r_flush_one(int d) {
+    if (!r_outlen[d]) return;
+    static uint8_t m[16385]; size_t o = 0;
+    if (relay == 1) m[o++] = d == NCONN ? 0xFF : (uint8_t)d;
+    memcpy(m + o, r_out[d], r_outlen[d]); o += r_outlen[d];
+    r_outlen[d] = 0;
+    ws_send(m, o);
+}
+static void r_flush_all(void) { for (int d = 0; d <= NCONN; d++) r_flush_one(d); }
+void net_flush(int frame) { if (relay && (frame & 1)) r_flush_all(); }
+static int r_queue(int d, uint8_t type, const void *p, uint16_t len) {
+    if (r_outlen[d] + 3 + len > sizeof r_out[d]) r_flush_one(d);
+    uint8_t *q = r_out[d] + r_outlen[d];
+    q[0] = type; q[1] = len & 0xFF; q[2] = len >> 8; memcpy(q + 3, p, len);
+    r_outlen[d] += 3 + (size_t)len;
+    if (type != 3 && type != 4) r_flush_all();     /* not an input / sync check: send now, in order */
+    return 0;
+}
+int net_send_all(uint8_t type, const void *p, uint16_t len) {   /* host: one message for every joiner */
+    if (relay == 1) return r_closed ? -1 : r_queue(NCONN, type, p, len);
+    int r = 0; for (int k = 0; k < NCONN; k++) if (conn[k] != BAD_SOCK) r |= net_send_to(k, type, p, len);
+    return r;
+}
+int net_is_relay(void) { return relay; }
 int net_relay_host(const char *url, const char *code, int timeout_ms) { return relay_open(url, code, "host", timeout_ms); }
 int net_relay_join(const char *url, const char *code, int timeout_ms) { return relay_open(url, code, "join", timeout_ms); }
 const char *net_relay_error(void) { return ws_error(); }
@@ -166,11 +194,8 @@ int net_send(uint8_t type, const void *p, uint16_t len) { return net_send_to(0, 
 int net_send_to(int k, uint8_t type, const void *p, uint16_t len) {
     if (relay) {
         if (!r_open[k] || r_closed) return -1;
-        static uint8_t m[4 + 65536]; size_t o = 0;
-        if (relay == 1) m[o++] = (uint8_t)k;
-        m[o++] = type; m[o++] = len & 0xFF; m[o++] = len >> 8;
-        memcpy(m + o, p, len); o += len;
-        return ws_send(m, o) ? -1 : 0;
+        if (len > 16000) return -1;
+        return r_queue(relay == 1 ? k : 0, type, p, len);
     }
     sock_t csk = conn[k];
     if (csk == BAD_SOCK) return -1;
@@ -235,7 +260,7 @@ void net_close_conn(int k) {
     if (relay) { r_open[k] = 0; rlen[k] = 0; return; } if (conn[k] != BAD_SOCK) { closesock(conn[k]); conn[k] = BAD_SOCK; } rlen[k] = 0; }
 
 void net_close(void) {
-    if (relay) { ws_close(); relay = 0; for (int k = 0; k < NCONN; k++) { r_open[k] = 0; rlen[k] = 0; } return; }
+    if (relay) { r_flush_all(); ws_close(); relay = 0; for (int k = 0; k < NCONN; k++) { r_open[k] = 0; rlen[k] = 0; } return; }
     for (int k = 0; k < NCONN; k++) net_close_conn(k);
     if (lsock != BAD_SOCK) { closesock(lsock); lsock = BAD_SOCK; }
 }

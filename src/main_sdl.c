@@ -228,6 +228,7 @@ static int rejoin_frame = -1, rejoin_conn = -1;
 /* host: pass a joiner's message on to the other joiners */
 static void relay(int from, uint8_t type, const uint8_t *b, uint16_t len) {
     if (net_mode != 1) return;
+    if (net_is_relay() && from >= 0 && (type == MSG_INPUT || type == MSG_CRC)) return;   /* the relay passed it on */
     for (int k = 0; k < nplayers - 1; k++) if (k != from && conn_live[k] && !conn_pending[k]) net_send_to(k, type, b, len);
 }
 static void flash_title(const char *msg);
@@ -242,13 +243,16 @@ static void mark_back(int p, int r, int delay) {
     conf[p] = r + delay - 1;
     char m[120]; snprintf(m, sizeof m, "Time Bandit - Bandit %d is rejoining...", p + 1); flash_title(m);
 }
-static int g_delay = 2;
+static int g_delay = 2, g_rb = 8;
 /* host: a joiner's connection closed or they left: their bandit stands still from now on */
 static void host_player_dropped(int k) {
     if (!conn_live[k]) return;
     conn_live[k] = 0; conn_pending[k] = 0; net_close_conn(k);
     if (rejoin_conn == k) { rejoin_conn = -1; rejoin_frame = -1; }
-    int p = k + 1, f = conf[p] + 1;
+    /* from a frame nobody has reached yet: until then everyone uses the inputs that already
+     * reached them (or the same guess, holding the stick), so all PCs agree */
+    int p = k + 1, f = conf[p] + 1, fut = cur_frame + g_delay + g_rb + 2;
+    if (fut > f) f = fut;
     mark_away(p, f);
     uint8_t m[5] = { (uint8_t)p, (uint8_t)f, (uint8_t)(f >> 8), (uint8_t)(f >> 16), (uint8_t)(f >> 24) };
     relay(-1, MSG_AWAY, m, 5);
@@ -360,7 +364,8 @@ static int pump_net(int timeout_ms) {
     return 0;   /* -1 = a connection closed */
 }
 static void send_all(uint8_t type, const void *b, uint16_t len) {
-    if (net_mode == 1) { for (int k = 0; k < nplayers - 1; k++) if (conn_live[k] && !conn_pending[k]) net_send_to(k, type, b, len); }
+    if (net_mode == 1 && net_is_relay()) net_send_all(type, b, len);
+    else if (net_mode == 1) { for (int k = 0; k < nplayers - 1; k++) if (conn_live[k] && !conn_pending[k]) net_send_to(k, type, b, len); }
     else net_send(type, b, len);
 }
 static void send_input(const input_t *in, int adv) {
@@ -1113,7 +1118,7 @@ int main(int argc, char **argv) {
             conf[p] = delay - 1;
         }
         for (int i = 0; i < SNAPS; i++) { snap[i] = malloc(st_state_max()); snap_frame[i] = -1; }
-        g_delay = delay; g_dcrc = dcrc; snprintf(g_hs_path, sizeof g_hs_path, "%s", hs_path);
+        g_delay = delay; g_rb = rb_window; g_dcrc = dcrc; snprintf(g_hs_path, sizeof g_hs_path, "%s", hs_path);
         lag_ms = getenv("NETLAG") ? atoi(getenv("NETLAG")) : 0;
         if (rejoining) {               /* the host sends the game as it is at a frame R, then everyone's inputs */
             SDL_SetWindowTitle(win, "Time Bandit - rejoining the game...");
@@ -1322,12 +1327,14 @@ int main(int argc, char **argv) {
             conf[me] = frame + delay;
             int my_adv = frame - (min_remote_conf() - delay);
             send_input(li, my_adv);
+            net_flush(frame);                     /* relay: sends every other frame, two inputs at a time */
             if (pump_net(0) < 0 || net_remote_gone) running = 0;
 
             /* never guess further ahead than the rollback window: wait instead */
             Uint32 waited = SDL_GetTicks(); int stalled = 0;
             while (running && frame - min_remote_conf() > rb_window) {
                 stalled = 1;
+                net_flush(1);                     /* waiting: don't hold anything back */
                 if (pump_net(2) < 0 || net_remote_gone) { running = 0; break; }
                 host_rejoin_poll(frame, delay, rb_window);
                 SDL_PumpEvents();
