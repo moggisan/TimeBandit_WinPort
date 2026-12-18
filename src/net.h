@@ -22,6 +22,11 @@ void net_close(void);
 int  net_send_to(int k, uint8_t type, const void *p, uint16_t len);
 int  net_recv_from(int k, uint8_t *type, uint8_t *buf, uint16_t *len, int timeout_ms);
 void net_close_conn(int k);
+/* online games through the relay: url like wss://timebandit-relay.example.workers.dev,
+ * code = the room code. 0 = connected, else an HTTP status or -1 (net_relay_error says why) */
+int  net_relay_host(const char *url, const char *code, int timeout_ms);
+int  net_relay_join(const char *url, const char *code, int timeout_ms);
+const char *net_relay_error(void);
 /* comma-separated local IPv4 addresses, for showing the host where to point the joiner */
 void net_local_ips(char *out, size_t n);
 

@@ -1,4 +1,5 @@
 #include "net.h"
+#include "ws.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -31,6 +32,49 @@ static sock_t lsock = BAD_SOCK, conn[NCONN] = { BAD_SOCK, BAD_SOCK, BAD_SOCK };
 static uint8_t rbuf[NCONN][1 << 17]; static size_t rlen[NCONN];
 #define csock conn[0]
 
+/* ---- online games through the relay (a Cloudflare Worker): one WebSocket instead of TCP
+ * connections. To the rest of the game it looks the same: connection k is joiner slot k. */
+static int relay;                       /* 0 direct, 1 relay host, 2 relay joiner */
+static int r_open[NCONN], r_dead[NCONN], r_closed, r_acc[16], r_nacc;
+static void nap(void) {
+#ifdef _WIN32
+    Sleep(1);
+#else
+    usleep(1000);
+#endif
+}
+static void r_append(int k, const uint8_t *d, size_t n) {
+    if (rlen[k] + n > sizeof rbuf[k]) return;
+    memcpy(rbuf[k] + rlen[k], d, n); rlen[k] += n;
+}
+static void relay_pump(void) {
+    static uint8_t m[1 << 17]; size_t n; int r;
+    while ((r = ws_poll(m, sizeof m, &n)) == 1) {
+        if (relay == 1) {
+            if (n < 2 || m[0] >= NCONN) continue;
+            int k = m[0];
+            if (n == 2 && m[1] == 0xFE) { r_dead[k] = 0; rlen[k] = 0; if (r_nacc < 16) r_acc[r_nacc++] = k; continue; }
+            if (n == 2 && m[1] == 0xFD) { r_dead[k] = 1; continue; }
+            r_append(k, m + 1, n - 1);
+        } else r_append(0, m, n);
+    }
+    if (r < 0) r_closed = 1;
+}
+static int relay_open(const char *url, const char *code, const char *role, int timeout_ms) {
+    char u[700]; size_t l = strlen(url);
+    while (l && url[l - 1] == '/') l--;
+    snprintf(u, sizeof u, "%.*s/room/%s?role=%s", (int)l, url, code, role);
+    int r = ws_open(u, timeout_ms);
+    if (r) return r;
+    relay = role[0] == 'h' ? 1 : 2; r_closed = 0; r_nacc = 0;
+    for (int k = 0; k < NCONN; k++) { r_open[k] = r_dead[k] = 0; rlen[k] = 0; }
+    if (relay == 2) r_open[0] = 1;
+    return 0;
+}
+int net_relay_host(const char *url, const char *code, int timeout_ms) { return relay_open(url, code, "host", timeout_ms); }
+int net_relay_join(const char *url, const char *code, int timeout_ms) { return relay_open(url, code, "join", timeout_ms); }
+const char *net_relay_error(void) { return ws_error(); }
+
 int net_init(void) {
 #ifdef _WIN32
     WSADATA w; return WSAStartup(MAKEWORD(2, 2), &w) ? -1 : 0;
@@ -61,6 +105,16 @@ int net_listen(uint16_t port) {
 }
 
 int net_accept_poll(int timeout_ms) {
+    if (relay == 1) {
+        int waited = 0;
+        for (;;) {
+            relay_pump();
+            if (r_nacc) { int k = r_acc[0]; memmove(r_acc, r_acc + 1, --r_nacc * sizeof r_acc[0]); r_open[k] = 1; return k + 1; }
+            if (r_closed) return -1;
+            if (waited >= timeout_ms) return 0;
+            nap(); waited++;
+        }
+    }
     if (lsock == BAD_SOCK) return -1;
     int r = wait_readable(lsock, timeout_ms);
     if (r < 0) return -1;
@@ -73,7 +127,8 @@ int net_accept_poll(int timeout_ms) {
     tune(conn[k]);
     return k + 1;
 }
-void net_stop_listening(void) { if (lsock != BAD_SOCK) { closesock(lsock); lsock = BAD_SOCK; } }
+void net_stop_listening(void) {
+    if (relay) return; if (lsock != BAD_SOCK) { closesock(lsock); lsock = BAD_SOCK; } }
 
 int net_connect(const char *host, uint16_t port, int timeout_ms) {
     char ps[8]; snprintf(ps, sizeof ps, "%u", port);
@@ -109,6 +164,14 @@ int net_connect(const char *host, uint16_t port, int timeout_ms) {
 
 int net_send(uint8_t type, const void *p, uint16_t len) { return net_send_to(0, type, p, len); }
 int net_send_to(int k, uint8_t type, const void *p, uint16_t len) {
+    if (relay) {
+        if (!r_open[k] || r_closed) return -1;
+        static uint8_t m[4 + 65536]; size_t o = 0;
+        if (relay == 1) m[o++] = (uint8_t)k;
+        m[o++] = type; m[o++] = len & 0xFF; m[o++] = len >> 8;
+        memcpy(m + o, p, len); o += len;
+        return ws_send(m, o) ? -1 : 0;
+    }
     sock_t csk = conn[k];
     if (csk == BAD_SOCK) return -1;
     uint8_t hdr[3] = { type, (uint8_t)(len & 0xFF), (uint8_t)(len >> 8) };
@@ -129,6 +192,24 @@ int net_send_to(int k, uint8_t type, const void *p, uint16_t len) {
 
 int net_recv(uint8_t *type, uint8_t *buf, uint16_t *len, int timeout_ms) { return net_recv_from(0, type, buf, len, timeout_ms); }
 int net_recv_from(int k, uint8_t *type, uint8_t *buf, uint16_t *len, int timeout_ms) {
+    if (relay) {
+        uint8_t *rb = rbuf[k]; int waited = 0;
+        if (!r_open[k]) return -1;
+        for (;;) {
+            relay_pump();
+            if (rlen[k] >= 3) {
+                uint16_t l = rb[1] | rb[2] << 8;
+                if (rlen[k] >= 3u + l) {
+                    *type = rb[0]; *len = l; memcpy(buf, rb + 3, l);
+                    memmove(rb, rb + 3 + l, rlen[k] - 3 - l); rlen[k] -= 3 + l;
+                    return 1;
+                }
+            }
+            if (r_closed || (relay == 1 && r_dead[k])) return -1;
+            if (waited >= timeout_ms) return 0;
+            nap(); waited++;
+        }
+    }
     sock_t csk = conn[k];
     if (csk == BAD_SOCK) return -1;
     uint8_t *rb = rbuf[k];
@@ -150,9 +231,11 @@ int net_recv_from(int k, uint8_t *type, uint8_t *buf, uint16_t *len, int timeout
         timeout_ms = 0;
     }
 }
-void net_close_conn(int k) { if (conn[k] != BAD_SOCK) { closesock(conn[k]); conn[k] = BAD_SOCK; } rlen[k] = 0; }
+void net_close_conn(int k) {
+    if (relay) { r_open[k] = 0; rlen[k] = 0; return; } if (conn[k] != BAD_SOCK) { closesock(conn[k]); conn[k] = BAD_SOCK; } rlen[k] = 0; }
 
 void net_close(void) {
+    if (relay) { ws_close(); relay = 0; for (int k = 0; k < NCONN; k++) { r_open[k] = 0; rlen[k] = 0; } return; }
     for (int k = 0; k < NCONN; k++) net_close_conn(k);
     if (lsock != BAD_SOCK) { closesock(lsock); lsock = BAD_SOCK; }
 }

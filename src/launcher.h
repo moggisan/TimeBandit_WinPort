@@ -12,6 +12,9 @@ typedef struct {
     int  delay;
     int  rollback;
     int  fullscreen;
+    int  online;          /* network game through the relay, with a room code */
+    char room[16];        /* join: the room code */
+    char relay[512];      /* relay address (RelayURL in TimeBandit.ini overrides the built-in one) */
 } launch_opts_t;
 
 /* Shows the launcher window (Windows only). dir = folder of the exe.

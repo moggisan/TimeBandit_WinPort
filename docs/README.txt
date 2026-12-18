@@ -76,6 +76,16 @@ SAVING
 
 NETWORK GAMES (2, 3 OR 4 PLAYERS)
   Each player needs TimeBandit.exe and the SAME disk image.
+
+  Two ways to connect (the "Connection" box in the launcher):
+    Direct - IP address: the host's PC must be reachable - fine on a home
+             network; over the internet the host forwards TCP port 26850.
+    Online - room code:  no setup at all. The game goes through a small
+             relay on the internet. The host's window shows a 5-letter
+             room code (also copied to the clipboard); the others choose
+             Join, Online, and type the code. Adds a little lag (usually
+             hidden by the game's input delay).
+
   1. Host: in the launcher choose "Host a network game", pick 2, 3 or 4
      players, and press Host game. The launcher shows your IP address(es) -
      give one to the others. Windows Firewall will ask the first time - allow it.
@@ -140,11 +150,13 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
 
 COMMAND LINE (optional - the launcher does all of this)
   TimeBandit.exe [image] [--host [port]] [--players 2|3|4] [--join ip[:port]]
+                 [--host --online] [--room CODE] [--relay wss://...]
                  [--view split|own|full|large|wide] [--split classic|wide]
                  [--delay n] [--rollback n]
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - Online games with a room code through a relay - no port forwarding.
   - Assign gamepads (Esc menu): each bandit in turn, press fire on the pad
     that should drive it (Enter = no gamepad). Lasts while the pads stay
     plugged in.

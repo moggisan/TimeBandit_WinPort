@@ -19,6 +19,8 @@ Windows SmartScreen may warn because the exe isn't signed: choose "More info" �
 - Small launcher window: pick the disk image, the number of players and the view
 - **Network play for 2–4 players** with rollback netcode (both PCs run the game and swap only
   controller input; wrong guesses are rewound and replayed)
+- **Online play with a room code** through a small Cloudflare Worker relay (`relay/`), so nobody
+  needs port forwarding; direct play by IP address is still there
 - **Drop-out and rejoin**: if a joiner disconnects the game carries on, and they can join again
   to get their bandit back
 - **3 and 4 players**: two extra bandits added by patching the game while it runs. Network
@@ -42,7 +44,8 @@ networking, 3–4 players).
 | Bandits 3 and 4: 68000 patches loaded into the game's memory at run time | `src/p4.s` |
 | Snapshots used by saves and rollback | `src/st.c`, `src/cpu_state.c` |
 | Front-end: SDL2 window, sound, gamepads, rollback netcode, save files | `src/main_sdl.c` |
-| TCP transport | `src/net.c` |
+| TCP transport, and the relay transport (WebSocket: WinHTTP on Windows) | `src/net.c`, `src/ws.c` |
+| Online relay: Cloudflare Worker + Durable Object per room | `relay/src/index.js` |
 | Win32 launcher | `src/launcher.c` |
 | Headless test runner (scripted input, screenshots, RAM dumps) | `src/main_headless.c` |
 
@@ -54,9 +57,9 @@ Windows exe, cross-compiled from Linux with mingw-w64 and the SDL2 mingw develop
 cd src
 x86_64-w64-mingw32-windres tb.rc -O coff -o tb_res.o
 x86_64-w64-mingw32-gcc -O2 -Icpu -I$SDL/include/SDL2 -Dmain=SDL_main -o TimeBandit.exe \
-  main_sdl.c launcher.c st.c net.c cpu_state.c tb_res.o \
+  main_sdl.c launcher.c st.c net.c ws.c cpu_state.c tb_res.o \
   cpu/m68kcpu.c cpu/m68kops.c cpu/m68kdasm.c cpu/softfloat/softfloat.c \
-  -L$SDL/lib -static -lmingw32 -lSDL2main -lSDL2 -mwindows -lm -lws2_32 -lcomdlg32 \
+  -L$SDL/lib -static -lmingw32 -lSDL2main -lSDL2 -mwindows -lm -lws2_32 -lwinhttp -lcomdlg32 \
   -ldinput8 -ldxguid -ldxerr8 -luser32 -lgdi32 -lwinmm -limm32 -lole32 -loleaut32 \
   -lshell32 -lsetupapi -lversion -luuid
 ```
@@ -65,8 +68,8 @@ Linux (SDL2 front-end, without the launcher):
 
 ```sh
 cd src
-gcc -O2 -Icpu $(sdl2-config --cflags) -o tbsdl main_sdl.c st.c net.c cpu_state.c \
-  cpu/m68kcpu.c cpu/m68kops.c cpu/m68kdasm.c cpu/softfloat/softfloat.c $(sdl2-config --libs) -lm
+gcc -O2 -Icpu $(sdl2-config --cflags) -o tbsdl main_sdl.c st.c net.c ws.c cpu_state.c \
+  cpu/m68kcpu.c cpu/m68kops.c cpu/m68kdasm.c cpu/softfloat/softfloat.c $(sdl2-config --libs) -lm -lpthread
 ```
 
 Headless test runner: `make -C src`.

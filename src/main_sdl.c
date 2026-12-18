@@ -22,7 +22,11 @@
 #include "st.h"
 #include "net.h"
 #include "launcher.h"
+#ifndef TB_RELAY_URL
+#define TB_RELAY_URL "wss://timebandit.moggisan.com"   /* the online relay (RelayURL in TimeBandit.ini overrides) */
+#endif
 #include <time.h>
+#include <ctype.h>
 #include <stdint.h>
 
 /* pick the game program from a comma-separated name list */
@@ -873,6 +877,9 @@ int main(int argc, char **argv) {
     size_t dl = strlen(dir); if (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) dir[dl - 1] = 0;
     char prg[1100], img[1100] = "", names[2048] = "", pname[64] = "";
     char join_host[256] = ""; int port = 26850, delay = 2, rb_window = 8, want_own = 0, rejoining = 0, start_frame = 0;
+    /* online games: through the relay with a room code instead of an IP address */
+    int online = 0; char room[16] = "", relay_url[512] = TB_RELAY_URL;
+    if (getenv("TBRELAY")) snprintf(relay_url, sizeof relay_url, "%s", getenv("TBRELAY"));
 
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--host")) {
@@ -881,6 +888,12 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--join") && i + 1 < argc) {
             net_mode = 2; snprintf(join_host, sizeof join_host, "%s", argv[++i]);
             char *c = strrchr(join_host, ':'); if (c) { port = atoi(c + 1); *c = 0; }
+        } else if (!strcmp(argv[i], "--online")) {
+            online = 1;
+        } else if (!strcmp(argv[i], "--room") && i + 1 < argc) {
+            online = 1; net_mode = 2; snprintf(room, sizeof room, "%s", argv[++i]);
+        } else if (!strcmp(argv[i], "--relay") && i + 1 < argc) {
+            snprintf(relay_url, sizeof relay_url, "%s", argv[++i]);
         } else if (!strcmp(argv[i], "--players") && i + 1 < argc) {
             nplayers = atoi(argv[++i]); if (nplayers < 2) nplayers = 2; if (nplayers > 4) nplayers = 4;
         } else if (!strcmp(argv[i], "--split") && i + 1 < argc) {
@@ -902,6 +915,7 @@ int main(int argc, char **argv) {
         launch_opts_t lo; memset(&lo, 0, sizeof lo);
         snprintf(lo.img, sizeof lo.img, "%s", img);
         lo.port = 26850; lo.delay = 2; lo.rollback = 8;
+        snprintf(lo.relay, sizeof lo.relay, "%s", relay_url);
         if (!run_launcher(dir, &lo)) return 0;
         from_launcher = 1;
         snprintf(img, sizeof img, "%s", lo.img);
@@ -910,6 +924,8 @@ int main(int argc, char **argv) {
         if (lo.mode != 2) nplayers = lo.players < 2 ? 2 : lo.players > 4 ? 4 : lo.players;
         want_own = lo.own_view; start_full = lo.fullscreen;
         snprintf(join_host, sizeof join_host, "%s", lo.host);
+        online = lo.online && lo.mode; snprintf(room, sizeof room, "%s", lo.room);
+        if (lo.relay[0]) snprintf(relay_url, sizeof relay_url, "%s", lo.relay);
     }
 #endif
 
@@ -988,11 +1004,32 @@ int main(int argc, char **argv) {
         char title[512];
         if (net_mode == 1) {
             me = 0;
-            if (net_listen(port)) { fail_box("Couldn't open the network port. Is another copy already hosting?"); return 1; }
-            char ips[256]; net_local_ips(ips, sizeof ips);
+            char ips[256] = "";
+            if (online) {
+                static const char cc[] = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";   /* no 0/O, 1/I */
+                int r = -1;
+                srand((unsigned)(SDL_GetPerformanceCounter() ^ (uintptr_t)&r));
+                for (int tries = 0; tries < 4; tries++) {
+                    for (int i = 0; i < 5; i++) room[i] = cc[rand() % 32];
+                    room[5] = 0;
+                    if (getenv("TBROOM") && !tries) snprintf(room, sizeof room, "%s", getenv("TBROOM"));   /* tests */
+                    SDL_SetWindowTitle(win, "Time Bandit - connecting to the relay..."); SDL_PumpEvents();
+                    r = net_relay_host(relay_url, room, 10000);
+                    if (r != 409) break;                         /* 409: that code is taken, pick another */
+                }
+                if (r) { char m[400]; snprintf(m, sizeof m, "Couldn't start an online game: %s", net_relay_error()); fail_box(m); return 1; }
+                SDL_SetClipboardText(room);
+            } else {
+                if (net_listen(port)) { fail_box("Couldn't open the network port. Is another copy already hosting?"); return 1; }
+                net_local_ips(ips, sizeof ips);
+            }
             for (int joined = 0; joined < nplayers - 1; ) {
-                snprintf(title, sizeof title, "Time Bandit - waiting for %d more player%s on port %d   (your IP: %s)",
-                         nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s", port, ips[0] ? ips : "?");
+                if (online)
+                    snprintf(title, sizeof title, "Time Bandit - ROOM CODE %s (copied) - waiting for %d more player%s",
+                             room, nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s");
+                else
+                    snprintf(title, sizeof title, "Time Bandit - waiting for %d more player%s on port %d   (your IP: %s)",
+                             nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s", port, ips[0] ? ips : "?");
                 SDL_SetWindowTitle(win, title);
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT || (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F12)) {
@@ -1025,9 +1062,19 @@ int main(int argc, char **argv) {
             /* keep listening: a player who drops out can rejoin */
             for (int k = 0; k < nplayers - 1; k++) net_send_to(k, MSG_START, "", 0);
         } else {
+            if (online) {
+                for (char *p = room; *p; p++) *p = (char)toupper((unsigned char)*p);
+                snprintf(title, sizeof title, "Time Bandit - joining room %s ...", room);
+                SDL_SetWindowTitle(win, title); SDL_PumpEvents();
+                int r = net_relay_join(relay_url, room, 10000);
+                if (r == 404) { fail_box("No game is waiting with that room code. Check the code with the host."); return 1; }
+                if (r == 409) { fail_box("That game already has every player it needs."); return 1; }
+                if (r) { char m[400]; snprintf(m, sizeof m, "Couldn't reach the online relay: %s", net_relay_error()); fail_box(m); return 1; }
+            } else {
             snprintf(title, sizeof title, "Time Bandit - connecting to %s:%d ...", join_host, port);
             SDL_SetWindowTitle(win, title); SDL_PumpEvents();
             if (net_connect(join_host, port, 10000)) { fail_box("Couldn't connect to the host. Check the IP address, that they're hosting, and the firewall."); return 1; }
+            }
             uint8_t h[8] = { 'T', 'B', 'N', '3' }; memcpy(h + 4, &dcrc, 4);
             net_send(MSG_HELLO, h, 8);
             uint8_t t, b[8192]; uint16_t l; int r = 0;
