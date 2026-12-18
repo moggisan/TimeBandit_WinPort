@@ -12,7 +12,7 @@
 
 enum {
     ID_IMG = 100, ID_BROWSE, ID_LOCAL, ID_HOST, ID_JOIN, ID_HOSTIP, ID_PORT,
-    ID_VIEW, ID_DELAY, ID_ROLLBACK, ID_FULL, ID_PLAY, ID_QUIT, ID_MYIP, ID_PLAYERS, ID_SPLIT, ID_CONN, ID_HOSTLBL
+    ID_VIEW, ID_DELAY, ID_ROLLBACK, ID_FULL, ID_PLAY, ID_QUIT, ID_MYIP, ID_PLAYERS, ID_SPLIT, ID_CONN, ID_HOSTLBL, ID_PLHINT
 };
 
 static launch_opts_t *O;
@@ -123,6 +123,7 @@ static void update_enabled(void) {
     EnableWindow(item(ID_PORT), (host || join) && !online);
     EnableWindow(item(ID_MYIP), host);
     EnableWindow(item(ID_PLAYERS), !join);
+    EnableWindow(item(ID_PLHINT), !join);
     EnableWindow(item(ID_DELAY), host);
     EnableWindow(item(ID_ROLLBACK), host);
     SetWindowTextA(item(ID_PLAY), host ? "Host game" : join ? "Join game" : "Play");
@@ -212,7 +213,7 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
     LOGFONTA bl = ncm.lfMessageFont; bl.lfWeight = FW_BOLD; bl.lfHeight = bl.lfHeight * 3 / 2;
     g_bold = CreateFontIndirectA(&bl);
 
-    RECT r = { 0, 0, sc(460), sc(512) };
+    RECT r = { 0, 0, sc(460), sc(544) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
     int ww = r.right - r.left, wh = r.bottom - r.top;
@@ -227,33 +228,35 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
     mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 16, 90, 340, 200, ID_IMG);
     mk("BUTTON", "Browse...", BS_PUSHBUTTON | WS_TABSTOP, 364, 89, 80, 25, ID_BROWSE);
 
-    mk("BUTTON", "Game", BS_GROUPBOX, 16, 124, 428, 180, 0);
-    mk("BUTTON", "Play on this PC", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 30, 146, 250, 20, ID_LOCAL);
-    HWND pc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 290, 143, 140, 200, ID_PLAYERS);
-    SendMessageA(pc, CB_ADDSTRING, 0, (LPARAM)"1-2 players");
+    mk("BUTTON", "Game", BS_GROUPBOX, 16, 124, 428, 212, 0);
+    mk("STATIC", "Players:", 0, 30, 149, 60, 18, 0);
+    mk("STATIC", "on this PC, or when hosting (joiners get the host's)", 0, 258, 149, 180, 34, ID_PLHINT);
+    mk("BUTTON", "Play on this PC", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 30, 186, 250, 20, ID_LOCAL);
+    HWND pc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 96, 146, 152, 200, ID_PLAYERS);
+    SendMessageA(pc, CB_ADDSTRING, 0, (LPARAM)"1 or 2 players");
     SendMessageA(pc, CB_ADDSTRING, 0, (LPARAM)"3 players");
     SendMessageA(pc, CB_ADDSTRING, 0, (LPARAM)"4 players");
-    mk("BUTTON", "Host a network game (you are Bandit 1)", BS_AUTORADIOBUTTON, 30, 170, 400, 20, ID_HOST);
+    mk("BUTTON", "Host a network game (you are Bandit 1)", BS_AUTORADIOBUTTON, 30, 210, 400, 20, ID_HOST);
     SendMessageA(pc, CB_SETCURSEL, O->players - 2, 0);
     char ips[256] = "", line[320];
     if (!net_init()) net_local_ips(ips, sizeof ips);
     snprintf(line, sizeof line, "Your IP: %s", ips[0] ? ips : "unknown");
     snprintf(g_ipline, sizeof g_ipline, "%s", line);
-    mk("STATIC", line, SS_ENDELLIPSIS, 50, 192, 380, 18, ID_MYIP);
-    mk("BUTTON", "Join a network game (the host's game decides your bandit)", BS_AUTORADIOBUTTON, 30, 214, 400, 20, ID_JOIN);
-    mk("STATIC", "Host IP:", 0, 50, 242, 62, 18, ID_HOSTLBL);
-    mk("EDIT", O->host, ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP, 112, 239, 170, 24, ID_HOSTIP);
-    mk("STATIC", "Port:", 0, 300, 242, 40, 18, 0);
+    mk("STATIC", line, SS_ENDELLIPSIS, 50, 232, 380, 18, ID_MYIP);
+    mk("BUTTON", "Join a network game (the host's game decides your bandit)", BS_AUTORADIOBUTTON, 30, 254, 400, 20, ID_JOIN);
+    mk("STATIC", "Host IP:", 0, 40, 282, 70, 18, ID_HOSTLBL);
+    mk("EDIT", O->host, ES_AUTOHSCROLL | WS_TABSTOP | WS_GROUP, 112, 279, 170, 24, ID_HOSTIP);
+    mk("STATIC", "Port:", 0, 300, 282, 40, 18, 0);
     char pb[16]; snprintf(pb, sizeof pb, "%d", O->port);
-    mk("EDIT", pb, ES_NUMBER | WS_TABSTOP, 342, 239, 80, 24, ID_PORT);
-    mk("STATIC", "Connection:", 0, 30, 275, 80, 18, 0);
-    HWND cc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 112, 272, 318, 200, ID_CONN);
+    mk("EDIT", pb, ES_NUMBER | WS_TABSTOP, 342, 279, 80, 24, ID_PORT);
+    mk("STATIC", "Connection:", 0, 30, 315, 80, 18, 0);
+    HWND cc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 112, 312, 318, 200, ID_CONN);
     SendMessageA(cc, CB_ADDSTRING, 0, (LPARAM)"Direct - IP address (home network / port forwarding)");
     SendMessageA(cc, CB_ADDSTRING, 0, (LPARAM)"Online - room code (no setup needed)");
     SendMessageA(cc, CB_SETCURSEL, O->online ? 1 : 0, 0);
 
-    mk("BUTTON", "View (F9 switches during the game)", BS_GROUPBOX, 16, 314, 428, 106, 0);
-    HWND vc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, 30, 334, 400, 200, ID_VIEW);
+    mk("BUTTON", "View (F9 switches during the game)", BS_GROUPBOX, 16, 346, 428, 106, 0);
+    HWND vc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, 30, 366, 400, 200, ID_VIEW);
     static const char *views[] = {
         "Original (the game's own screen / split screen)",
         "Own view - single-player size, follows your bandit (network)",
@@ -261,24 +264,24 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
         "Large - 28 x 18 tiles",
         "Widescreen - 40 x 20 tiles", NULL };
     for (int i = 0; views[i]; i++) SendMessageA(vc, CB_ADDSTRING, 0, (LPARAM)views[i]);
-    mk("STATIC", "3-4 players on this PC:", 0, 30, 367, 140, 18, 0);
-    HWND sp = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 172, 364, 258, 200, ID_SPLIT);
+    mk("STATIC", "3-4 players on this PC:", 0, 30, 399, 140, 18, 0);
+    HWND sp = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 172, 396, 258, 200, ID_SPLIT);
     SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Classic split (status beside each view)");
     SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Wide views, status underneath");
     SendMessageA(sp, CB_SETCURSEL, O->split_wide, 0);
-    mk("STATIC", "Bigger views show more of the level. Each player picks their own.", 0, 30, 394, 410, 18, 0);
+    mk("STATIC", "Bigger views show more of the level. Each player picks their own.", 0, 30, 426, 410, 18, 0);
 
-    mk("STATIC", "Input delay:", 0, 16, 434, 80, 18, 0);
+    mk("STATIC", "Input delay:", 0, 16, 466, 80, 18, 0);
     char db[16]; snprintf(db, sizeof db, "%d", O->delay);
-    mk("EDIT", db, ES_NUMBER | WS_TABSTOP | WS_GROUP, 98, 431, 40, 24, ID_DELAY);
-    mk("STATIC", "Rollback:", 0, 156, 434, 64, 18, 0);
+    mk("EDIT", db, ES_NUMBER | WS_TABSTOP | WS_GROUP, 98, 463, 40, 24, ID_DELAY);
+    mk("STATIC", "Rollback:", 0, 156, 466, 64, 18, 0);
     char rb[16]; snprintf(rb, sizeof rb, "%d", O->rollback);
-    mk("EDIT", rb, ES_NUMBER | WS_TABSTOP, 222, 431, 40, 24, ID_ROLLBACK);
-    mk("STATIC", "frames (host sets these)", 0, 270, 434, 180, 18, 0);
+    mk("EDIT", rb, ES_NUMBER | WS_TABSTOP, 222, 463, 40, 24, ID_ROLLBACK);
+    mk("STATIC", "frames (host sets these)", 0, 270, 466, 180, 18, 0);
 
-    mk("BUTTON", "Start in fullscreen", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 470, 160, 20, ID_FULL);
-    mk("BUTTON", "Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 254, 466, 100, 30, ID_PLAY);
-    mk("BUTTON", "Quit", BS_PUSHBUTTON | WS_TABSTOP, 362, 466, 82, 30, ID_QUIT);
+    mk("BUTTON", "Start in fullscreen", BS_AUTOCHECKBOX | WS_TABSTOP, 16, 502, 160, 20, ID_FULL);
+    mk("BUTTON", "Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 254, 498, 100, 30, ID_PLAY);
+    mk("BUTTON", "Quit", BS_PUSHBUTTON | WS_TABSTOP, 362, 498, 82, 30, ID_QUIT);
 
     fill_images();
     CheckDlgButton(g_wnd, O->mode == 1 ? ID_HOST : O->mode == 2 ? ID_JOIN : ID_LOCAL, BST_CHECKED);
