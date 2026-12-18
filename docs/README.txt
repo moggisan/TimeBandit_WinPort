@@ -77,10 +77,10 @@ SAVING
 NETWORK GAMES (2, 3 OR 4 PLAYERS)
   Each player needs TimeBandit.exe and the SAME disk image.
 
-  Two ways to connect (the "Connection" box in the launcher):
-    Direct - IP address: the host's PC must be reachable - fine on a home
+  Two ways to connect (the "Connection" choice in the launcher):
+    Direct IP:     the host's PC must be reachable - fine on a home
              network; over the internet the host forwards TCP port 26850.
-    Online - room code:  no setup at all. The game goes through a small
+    Online relay:  no setup at all. The game goes through a small
              relay on the internet. The host's window shows a 5-letter
              room code (also copied to the clipboard); the others choose
              Join, Online, and type the code. Adds a little lag (usually

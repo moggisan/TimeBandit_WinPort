@@ -12,7 +12,7 @@
 
 enum {
     ID_IMG = 100, ID_BROWSE, ID_LOCAL, ID_HOST, ID_JOIN, ID_HOSTIP, ID_PORT,
-    ID_VIEW, ID_DELAY, ID_ROLLBACK, ID_FULL, ID_PLAY, ID_QUIT, ID_MYIP, ID_PLAYERS, ID_SPLIT, ID_CONN, ID_HOSTLBL, ID_PLHINT
+    ID_VIEW, ID_DELAY, ID_ROLLBACK, ID_FULL, ID_PLAY, ID_QUIT, ID_MYIP, ID_PLAYERS, ID_SPLIT, ID_DIRECT, ID_ONLINE, ID_HOSTLBL, ID_PLHINT
 };
 
 static launch_opts_t *O;
@@ -107,7 +107,7 @@ static int g_online_shown = -1;
 static void update_enabled(void) {
     int host = IsDlgButtonChecked(g_wnd, ID_HOST) == BST_CHECKED;
     int join = IsDlgButtonChecked(g_wnd, ID_JOIN) == BST_CHECKED;
-    int online = SendMessageA(item(ID_CONN), CB_GETCURSEL, 0, 0) == 1;
+    int online = IsDlgButtonChecked(g_wnd, ID_ONLINE) == BST_CHECKED;
     if (online != g_online_shown) {      /* the one box holds the IP or the room code */
         if (g_online_shown >= 0) {
             char b[256]; GetWindowTextA(item(ID_HOSTIP), b, sizeof b);
@@ -119,7 +119,8 @@ static void update_enabled(void) {
     SetWindowTextA(item(ID_HOSTLBL), online ? "Room code:" : "Host IP:");
     SetWindowTextA(item(ID_MYIP), online ? "The game shows your room code - give it to the others." : g_ipline);
     EnableWindow(item(ID_HOSTIP), join);
-    EnableWindow(item(ID_CONN), host || join);
+    EnableWindow(item(ID_DIRECT), host || join);
+    EnableWindow(item(ID_ONLINE), host || join);
     EnableWindow(item(ID_PORT), (host || join) && !online);
     EnableWindow(item(ID_MYIP), host);
     EnableWindow(item(ID_PLAYERS), !join);
@@ -142,7 +143,7 @@ static int collect(void) {
     if (sel < 0) { MessageBoxA(g_wnd, "Pick your Time Bandit v2.0 disk image (.stx).\nUse Browse... if it isn't in the list.", "Time Bandit", MB_ICONINFORMATION); return 0; }
     SendMessageA(cb, CB_GETLBTEXT, sel, (LPARAM)O->img);
     O->mode = IsDlgButtonChecked(g_wnd, ID_HOST) == BST_CHECKED ? 1 : IsDlgButtonChecked(g_wnd, ID_JOIN) == BST_CHECKED ? 2 : 0;
-    O->online = SendMessageA(item(ID_CONN), CB_GETCURSEL, 0, 0) == 1;
+    O->online = IsDlgButtonChecked(g_wnd, ID_ONLINE) == BST_CHECKED;
     { char b[256]; GetWindowTextA(item(ID_HOSTIP), b, sizeof b);
       char *p = b; while (*p == ' ') p++; size_t L = strlen(p); while (L && p[L - 1] == ' ') p[--L] = 0;
       if (O->online) { size_t o = 0; for (; *p && o < sizeof O->room - 1; p++) if (*p != ' ' && *p != '-') O->room[o++] = (char)toupper((unsigned char)*p); O->room[o] = 0; }
@@ -167,7 +168,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_COMMAND: {
         int id = LOWORD(wp);
-        if (id == ID_LOCAL || id == ID_HOST || id == ID_JOIN || (id == ID_CONN && HIWORD(wp) == CBN_SELCHANGE)) update_enabled();
+        if (id == ID_LOCAL || id == ID_HOST || id == ID_JOIN || id == ID_DIRECT || id == ID_ONLINE) update_enabled();
         else if (id == ID_BROWSE) {
             char f[1100] = "";
             OPENFILENAMEA ofn; memset(&ofn, 0, sizeof ofn);
@@ -250,10 +251,9 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
     char pb[16]; snprintf(pb, sizeof pb, "%d", O->port);
     mk("EDIT", pb, ES_NUMBER | WS_TABSTOP, 342, 279, 80, 24, ID_PORT);
     mk("STATIC", "Connection:", 0, 30, 315, 80, 18, 0);
-    HWND cc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 112, 312, 318, 200, ID_CONN);
-    SendMessageA(cc, CB_ADDSTRING, 0, (LPARAM)"Direct - IP address (home network / port forwarding)");
-    SendMessageA(cc, CB_ADDSTRING, 0, (LPARAM)"Online - room code (no setup needed)");
-    SendMessageA(cc, CB_SETCURSEL, O->online ? 1 : 0, 0);
+    mk("BUTTON", "Direct IP", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 112, 314, 90, 20, ID_DIRECT);
+    mk("BUTTON", "Online relay (no port forward needed)", BS_AUTORADIOBUTTON, 206, 314, 232, 20, ID_ONLINE);
+    CheckDlgButton(g_wnd, O->online ? ID_ONLINE : ID_DIRECT, BST_CHECKED);
 
     mk("BUTTON", "View (F9 switches during the game)", BS_GROUPBOX, 16, 346, 428, 106, 0);
     HWND vc = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP | WS_GROUP, 30, 366, 400, 200, ID_VIEW);
