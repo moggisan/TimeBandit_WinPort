@@ -1,4 +1,4 @@
-#define P4_P4_END 0x00080c58u
+#define P4_P4_END 0x00080cbeu
 #define P4_P4_START 0x00080600u
 #define P4_T_ALL 0x0008097au
 #define P4_T_DISP 0x000809a2u
@@ -8,7 +8,7 @@
 #define P4_T_INIT 0x0008085cu
 #define P4_T_MAIN 0x00080600u
 #define P4_T_PAIRS 0x0008077au
-#define P4_T_RANK 0x00080bdau
+#define P4_T_RANK 0x00080c40u
 #define P4_T_REVIVE 0x00080934u
 #define P4_T_SHOTS 0x00080700u
 #define P4_T_SPAWN 0x0008062au

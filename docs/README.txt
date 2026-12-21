@@ -167,6 +167,9 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - 3 and 4 players: enemies near Bandits 3 and 4 no longer fade away after a
+    few seconds and can multiply again. The game only counted what Bandits 1
+    and 2 could see, so 3 and 4's part of the map was quieter than it should be.
   - Bigger views: the status and level name now sit in a thin bar under the
     view instead of a see-through box over the bottom-left corner.
   - Network games go over UDP (direct and online), with TCP / WebSocket

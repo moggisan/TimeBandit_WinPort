@@ -297,6 +297,10 @@ hs4:	.byte   3,0,0xbb,2,0x4f,5
 	.globl t_draw
 t_draw:
 	addq.l  #4,sp                   | the partner the caller passed: drawn below anyway
+	lea     S3,a2                   | enemies near bandits 3/4 count as seen too (see keep)
+	bsr     keep
+	lea     S4,a2
+	bsr     keep
 	lea     dlist(pc),a0
 	move.l  a0,-(sp)
 1:	move.l  (sp),a0
@@ -395,6 +399,36 @@ dshot:	move.l  4(sp),a3
 	clr.w   50(a3)
 9:	addq.w  #1,50(a3)
 	rts
+	.even
+| The game removes an enemy nobody has seen for 225 frames (+50 counts frames since it was
+| last in a view; the object loop after this clears it for what the viewer sees and adds 1 to
+| all), and lets only recently seen ones multiply. It only looks through bandits 1 and 2's
+| views, so enemies around 3 and 4 faded away. Do the same check for them: clear the count of
+| every object inside bandit a2's view window (same window and test as the game's loop).
+keep:	tst.w   (a2)
+	bmi.s   9f
+	movem.l d0-d3/a3,-(sp)
+	lea     SHOT1,a3
+	moveq   #62,d3
+1:	tst.w   (a3)
+	bmi.s   2f
+	move.w  8(a3),d0
+	sub.w   22(a2),d0
+	cmp.w   #-4,d0
+	ble.s   2f
+	cmp.w   0x21766,d0
+	bge.s   2f
+	move.w  10(a3),d1
+	sub.w   24(a2),d1
+	cmp.w   #-4,d1
+	ble.s   2f
+	cmp.w   0x21768,d1
+	bge.s   2f
+	clr.w   50(a3)
+2:	lea     72(a3),a3
+	dbf     d3,1b
+	movem.l (sp)+,d0-d3/a3
+9:	rts
 	.even
 dlist:	.long   S1,S2,S3,S4,0
 
