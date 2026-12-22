@@ -218,6 +218,7 @@ static int away_from[MAXP] = { -1, -1, -1, -1 }, back_at[MAXP] = { -1, -1, -1, -
 static int is_away(int p, int f) { return away_from[p] >= 0 && f >= away_from[p] && (back_at[p] < 0 || f < back_at[p]); }
 static int gone_now(int p) { return away_from[p] >= 0 && back_at[p] < 0; }
 static int net_lagged_out;
+static Uint32 wrongver_at;
 static int min_remote_conf(void) {
     int m = 0x7FFFFFFF;
     for (int p = 0; p < nplayers; p++) if (p != me && !gone_now(p) && conf[p] < m) m = conf[p];
@@ -570,8 +571,10 @@ static void host_rejoin_poll(int frame, int delay, int rb) {
             int k = r - 1, p = k + 1;
             uint8_t t, b[8192]; uint16_t l; int rr = 0;
             for (int tries = 0; tries < 60 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { }
-            uint8_t w[11 + 4096]; memset(w, 0, 11);
-            if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN4", 4)) w[0] = 2;
+            uint8_t w[15 + 4096]; memset(w, 0, 15);
+            if (rr != 1 || t != MSG_HELLO || l < 12 || memcmp(b, "TBN4", 4) || rd32le(b + 8) != st_game_build()) {
+                w[0] = 2; wr32le(w + 11, st_game_build()); net_send_to(k, MSG_WELCOME, w, 15); net_close_conn(k);
+                flash_title("Time Bandit - a player with a different version of TimeBandit.exe tried to join"); return; }
             else if (rd32le(b + 4) != g_dcrc) w[0] = 1;
             else if (p >= nplayers || !gone_now(p)) w[0] = 3;               /* nobody's place is free */
             if (w[0]) { net_send_to(k, MSG_WELCOME, w, 11); net_close_conn(k); return; }
@@ -1032,9 +1035,15 @@ int main(int argc, char **argv) {
             }
             for (int joined = 0; joined < nplayers - 1; ) {
                 if (online)
+                    if (wrongver_at && SDL_GetTicks() - wrongver_at < 6000)
+                        snprintf(title, sizeof title, "Time Bandit - a player with a different version of TimeBandit.exe tried to join");
+                    else
                     snprintf(title, sizeof title, "Time Bandit - ROOM CODE %s (copied) - waiting for %d more player%s",
                              room, nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s");
                 else
+                    if (wrongver_at && SDL_GetTicks() - wrongver_at < 6000)
+                        snprintf(title, sizeof title, "Time Bandit - a player with a different version of TimeBandit.exe tried to join");
+                    else
                     snprintf(title, sizeof title, "Time Bandit - waiting for %d more player%s on port %d   (your IP: %s)",
                              nplayers - 1 - joined, nplayers - 1 - joined == 1 ? "" : "s", port, ips[0] ? ips : "?");
                 SDL_SetWindowTitle(win, title);
@@ -1048,9 +1057,11 @@ int main(int argc, char **argv) {
                 int k = r - 1;
                 uint8_t t, b[8192]; uint16_t l; int rr = 0;
                 for (int tries = 0; tries < 200 && (rr = net_recv_from(k, &t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
-                if (rr != 1 || t != MSG_HELLO || l < 8 || memcmp(b, "TBN4", 4)) {
-                    uint8_t w[11] = { 2 }; net_send_to(k, MSG_WELCOME, w, 11);     /* "wrong version" */
+                if (rr != 1 || t != MSG_HELLO || l < 12 || memcmp(b, "TBN4", 4) || rd32le(b + 8) != st_game_build()) {
+                    uint8_t w[15] = { 2 }; wr32le(w + 11, st_game_build());
+                    net_send_to(k, MSG_WELCOME, w, 15);                            /* "wrong version", and ours */
                     net_close_conn(k);
+                    wrongver_at = SDL_GetTicks();
                     continue;                                                      /* keep waiting for the right one */
                 }
                 if (k != joined) { fail_box("Network error while players were joining."); return 1; }
@@ -1082,11 +1093,19 @@ int main(int argc, char **argv) {
             SDL_SetWindowTitle(win, title); SDL_PumpEvents();
             if (net_connect(join_host, port, 10000)) { fail_box("Couldn't connect to the host. Check the IP address, that they're hosting, and the firewall."); return 1; }
             }
-            uint8_t h[8] = { 'T', 'B', 'N', '4' }; memcpy(h + 4, &dcrc, 4);
-            net_send(MSG_HELLO, h, 8);
+            uint8_t h[12] = { 'T', 'B', 'N', '4' }; memcpy(h + 4, &dcrc, 4); wr32le(h + 8, st_game_build());
+            net_send(MSG_HELLO, h, 12);
             uint8_t t, b[8192]; uint16_t l; int r = 0;
             for (int tries = 0; tries < 200 && (r = net_recv(&t, b, &l, 50)) == 0; tries++) { SDL_PumpEvents(); }
-            if (r != 1 || t != MSG_WELCOME || l < 11 || b[0] == 2) { fail_box("The host didn't answer, or is running a different version of TimeBandit.exe."); return 1; }
+            if (r == 1 && t == MSG_WELCOME && l >= 1 && b[0] == 2) {
+                char m[400];
+                if (l >= 15) snprintf(m, sizeof m, "The host has a different version of TimeBandit.exe (theirs: %08X, yours: %08X).\n\n"
+                                      "Everyone in a network game needs the same version. The version is shown in the launcher's title bar.",
+                                      (unsigned)rd32le(b + 11), (unsigned)st_game_build());
+                else snprintf(m, sizeof m, "The host has a different (older) version of TimeBandit.exe.\n\nEveryone in a network game needs the same version.");
+                fail_box(m); return 1;
+            }
+            if (r != 1 || t != MSG_WELCOME || l < 11) { fail_box("The host didn't answer."); return 1; }
             if (b[0]) { fail_box("The host is using a different disk image. Everyone needs the same Time Bandit v2.0 .stx file."); return 1; }
             if (b[0] == 3) { fail_box("That game is already running and every bandit has a player."); return 1; }
             delay = b[1]; rb_window = b[8]; me = b[9]; nplayers = b[10] & 0x7F; rejoining = (b[10] & 0x80) != 0;

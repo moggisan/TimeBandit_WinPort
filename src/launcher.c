@@ -218,7 +218,9 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&r, style, FALSE);
     int ww = r.right - r.left, wh = r.bottom - r.top;
-    g_wnd = CreateWindowExA(0, wc.lpszClassName, "Time Bandit", style,
+    extern uint32_t st_game_build(void);
+    char wtitle[80]; snprintf(wtitle, sizeof wtitle, "Time Bandit  -  version %08X", (unsigned)st_game_build());
+    g_wnd = CreateWindowExA(0, wc.lpszClassName, wtitle, style,
                             (GetSystemMetrics(SM_CXSCREEN) - ww) / 2, (GetSystemMetrics(SM_CYSCREEN) - wh) / 2,
                             ww, wh, NULL, NULL, wc.hInstance, NULL);
 

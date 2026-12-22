@@ -51,4 +51,5 @@ int  st_bandits_in_play(void);
 int  st_controller(int bandit);
 void st_game_info(int *level, int *players, long *score);
 void st_joy_ext(int port, uint8_t bits);   /* port 2 = Bandit 3, 3 = Bandit 4 */
+uint32_t st_game_build(void);   /* identifies the game logic; network players must match */
 #endif

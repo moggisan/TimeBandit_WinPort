@@ -11,6 +11,16 @@
 #include "rom_syms.h"
 #include "rom_bin.h"
 #include "p4_bin.h"
+
+/* Network games need every player running the same game logic, or they drift apart. Bump
+ * ST_GAME_REV whenever st.c changes how the game plays; changes to the 4-player patch (p4.s)
+ * are picked up by themselves. */
+#define ST_GAME_REV 1
+uint32_t st_game_build(void) {
+    uint32_t c = 0xFFFFFFFF;
+    for (unsigned i = 0; i < p4_bin_len; i++) { c ^= p4_bin[i]; for (int k = 0; k < 8; k++) c = c & 1 ? (c >> 1) ^ 0xEDB88320 : c >> 1; }
+    return ~c ^ (ST_GAME_REV * 0x9E3779B9u);
+}
 #include "p4_syms.h"
 
 #define RAM_SIZE   0x100000u          /* 1 MB */
