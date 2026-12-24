@@ -83,7 +83,9 @@ static SDL_GameController *pads[4];
 /* local_multi: 3-4 players on this PC: gamepad n = Bandit n */
 
 static int local_multi;
-static int split_side = 1;   /* 4-way split: 1 = classic, status beside each view; 0 = wide views, status underneath */
+/* 3-4 players on one PC: 0 = classic 2 x 2 split, status beside each view; 1 = wide views, status
+ * underneath; 2 = three views side by side, status underneath (3 players only) */
+static int split_layout;
 /* 3-4 players on one PC: W/A/S/D + Left Shift = Bandit 3, I/J/K/L + Right Shift = Bandit 4,
  * while bandits are in play (so the letters still type names in the high-score table) */
 static int joy_key_multi(SDL_Scancode s, int down) {
@@ -650,11 +652,17 @@ static void apply_view(int nm) {
     static const int cols[] = { 0, 11, 20, 28, 40 }, rows[] = { 0, 11, 12, 18, 20 };
     int v = view_size;
     if (v == 1 && !nm) v = 0;                      /* own view only means something in network games */
-    if (!nm && local_multi) { st_set_view(10, split_side ? 11 : 26, 11); return; }   /* 3-4 players on one PC: 4-way split */
+    if (!nm && local_multi) { st_set_view(10, split_layout == 1 ? 26 : 11, split_layout == 2 ? 15 : 11); return; }   /* 3-4 players on one PC */
     if (!v && nm && nplayers > 2) v = 1;           /* 3-4 players: the split screen only shows bandits 1 and 2 */
     if (!v) { st_set_view(0, 11, 11); return; }
     int follow = nm ? me + 1 : 9;                  /* on one PC: only in 1-player games */
     st_set_view(follow, cols[v], rows[v]);
+}
+/* 3-4 players on one PC: step to the next (1) or previous (-1) layout */
+static void next_layout(int dir) {
+    int n = nplayers == 3 ? 3 : 2;
+    split_layout = (split_layout + n + dir) % n;
+    apply_view(net_mode);
 }
 static void net_title(SDL_Window *w) {
     char t[160];
@@ -680,7 +688,7 @@ static void fail_box(const char *msg) {
 /* ---------------- in-game menu (Esc) ---------------- */
 #include "menufont.h"
 enum { M_RESUME, M_SAVE, M_LOAD, M_VIEW, M_LAYOUT, M_FULL, M_VOL, M_PADS, M_CONTROLS, M_LAUNCHER, M_QUIT };
-enum { MA_NONE, MA_CLOSE, MA_SAVE, MA_LOAD, MA_VIEW_NEXT, MA_VIEW_PREV, MA_LAYOUT, MA_FULL, MA_LAUNCHER, MA_QUIT };
+enum { MA_NONE, MA_CLOSE, MA_SAVE, MA_LOAD, MA_VIEW_NEXT, MA_VIEW_PREV, MA_LAYOUT_NEXT, MA_LAYOUT_PREV, MA_FULL, MA_LAUNCHER, MA_QUIT };
 static int menu_open, menu_sel, menu_page;       /* page 0 = menu, 1 = controls, 2 = save slots, 3 = load slots */
 static int slot_sel, menu_slot;
 static int asg_bandit;                                    /* page 5: assigning gamepads, bandit being asked */
@@ -723,7 +731,7 @@ static void menu_label(int id, char *b, size_t n) {
     case M_LOAD:     snprintf(b, n, net_mode == 2 ? "Load game  (host only)" : "Load game"); break;
     case M_VIEW:     { static const char *s[] = { "Original", "Own view", "Full 20x12", "Large 28x18", "Wide 40x20" };
                        snprintf(b, n, "View:     < %s >", s[view_size]); break; }
-    case M_LAYOUT:   snprintf(b, n, "Layout:   < %s >", split_side ? "Classic split" : "Wide views"); break;
+    case M_LAYOUT:   snprintf(b, n, "Layout:   < %s >", split_layout == 2 ? "Side by side" : split_layout ? "Wide views" : "Classic split"); break;
     case M_FULL:     snprintf(b, n, "Fullscreen:  %s", g_fullscreen ? "On" : "Off"); break;
     case M_VOL:      snprintf(b, n, "Volume:   < %d%% >", volume); break;
     case M_PADS:     snprintf(b, n, "Assign gamepads"); break;
@@ -764,7 +772,7 @@ static int menu_key(SDL_Scancode s) {
     }
     switch (id) {
     case M_VIEW:   return dir < 0 ? MA_VIEW_PREV : MA_VIEW_NEXT;
-    case M_LAYOUT: return MA_LAYOUT;
+    case M_LAYOUT: return dir < 0 ? MA_LAYOUT_PREV : MA_LAYOUT_NEXT;
     case M_VOL:
         volume += dir < 0 ? -10 : 10;
         if (volume < 0) volume = 0;
@@ -907,7 +915,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--players") && i + 1 < argc) {
             nplayers = atoi(argv[++i]); if (nplayers < 2) nplayers = 2; if (nplayers > 4) nplayers = 4;
         } else if (!strcmp(argv[i], "--split") && i + 1 < argc) {
-            split_side = SDL_strcasecmp(argv[++i], "wide") != 0;
+            const char *v = argv[++i];
+            split_layout = !SDL_strcasecmp(v, "wide") ? 1 : !SDL_strcasecmp(v, "side") ? 2 : 0;
         } else if (!strcmp(argv[i], "--view") && i + 1 < argc) {
             const char *v = argv[++i];
             want_own = !SDL_strcasecmp(v, "own") ? 1 : !SDL_strcasecmp(v, "full") ? 2 : !SDL_strcasecmp(v, "large") ? 3 :
@@ -930,7 +939,7 @@ int main(int argc, char **argv) {
         from_launcher = 1;
         snprintf(img, sizeof img, "%s", lo.img);
         net_mode = lo.mode; port = lo.port; delay = lo.delay; rb_window = lo.rollback;
-        split_side = !lo.split_wide;
+        split_layout = lo.split_layout;
         if (lo.mode != 2) nplayers = lo.players < 2 ? 2 : lo.players > 4 ? 4 : lo.players;
         want_own = lo.own_view; start_full = lo.fullscreen;
         snprintf(join_host, sizeof join_host, "%s", lo.host);
@@ -1157,6 +1166,7 @@ int main(int argc, char **argv) {
 
     if (st_init(prg, dir, img[0] ? img : NULL)) { fail_box("Failed to load the game program."); return 1; }
     if (nplayers > 2 && net_mode != 2 && !net_mode) local_multi = 1;
+    if (split_layout == 2 && nplayers != 3) split_layout = 0;      /* side by side is for 3 players */
     if ((net_mode || local_multi) && nplayers > 2) st_set_four_players(nplayers);
     view_size = want_own;
     apply_view(net_mode);
@@ -1258,9 +1268,10 @@ int main(int argc, char **argv) {
                 }
                 if (down && s == SDL_SCANCODE_F12) { running = 0; continue; }
                 if (down && s == SDL_SCANCODE_F9 && local_multi) {
-                    split_side = !split_side; apply_view(net_mode);
-                    flash_title(split_side ? "Time Bandit - split screen: status beside each view (F9 = wide views)"
-                                           : "Time Bandit - split screen: wide views, status underneath (F9 = status beside)");
+                    next_layout(1);
+                    flash_title(split_layout == 2 ? "Time Bandit - split screen: side by side, status underneath (F9 = next)" :
+                                split_layout ? "Time Bandit - split screen: wide views, status underneath (F9 = next)"
+                                             : "Time Bandit - split screen: status beside each view (F9 = next)");
                     continue;
                 }
                 if (down && s == SDL_SCANCODE_F9) {
@@ -1311,7 +1322,8 @@ int main(int argc, char **argv) {
                     break;
                 }
                 apply_view(net_mode); break;
-            case MA_LAYOUT: split_side = !split_side; apply_view(net_mode); break;
+            case MA_LAYOUT_NEXT: next_layout(1); break;
+            case MA_LAYOUT_PREV: next_layout(-1); break;
             case MA_FULL: fullscreen = !fullscreen;
                 SDL_SetWindowFullscreen(win, fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0); break;
             case MA_LAUNCHER: from_launcher = 1; back_to_launcher(); running = 0; break;

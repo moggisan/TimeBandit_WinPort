@@ -28,7 +28,8 @@ Windows SmartScreen may warn because the exe isn't signed: choose "More info" �
 - **Drop-out and rejoin**: if a joiner disconnects the game carries on, and they can join again
   to get their bandit back
 - **3 and 4 players**: two extra bandits added by patching the game while it runs. Network
-  games give each player their own view; on one PC there is a four-way split screen
+  games give each player their own view; on one PC there is a split screen, four-way or (for
+  3 players) three views side by side
 - **Bigger views**: own view, 20×12, 28×18 and 40×20 tiles, drawn by the game's own renderer
   in a throwaway copy of the machine, so they can't affect the game or network sync
 - **In-game menu** (Esc): save/load, views, fullscreen, volume, controls card

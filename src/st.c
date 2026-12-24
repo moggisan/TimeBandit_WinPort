@@ -1543,14 +1543,19 @@ static long ov_frame = -1000;
 static int ov_cam_x = -1, ov_cam_y = -1;
 static uint8_t *ov_snap;
 #define OV_SPLIT 10
+#define SLICE_COLS 14                /* 3 players side by side: 14 x 15 tiles each, which with the */
+#define SLICE_ROWS 15                /* status underneath fills a 16:9 screen (pixels are 1.2 x as tall as wide) */
 typedef struct { int cam_x, cam_y, vw, vh, twop, panel_ok; long frame; } ovctx_t;
 static ovctx_t ovc[4];
-static uint32_t ov_views[4][416 * 16 * 11];          /* split views: 11 or 26 x 11 tiles */
+static uint32_t ov_views[4][416 * 16 * 11];          /* split views: 11 or 26 x 11, or 14 x 15 tiles */
 static uint32_t ov_panels[4][2][144 * 64];
 
 void st_set_view(int follow, int cols, int rows) {
     ov_follow = follow;
-    if (follow == OV_SPLIT) { cols = cols > 11 ? 26 : 11; rows = 11; }
+    if (follow == OV_SPLIT) {
+        if (rows > 11) { cols = SLICE_COLS; rows = SLICE_ROWS; }       /* three slices */
+        else { cols = cols > 11 ? 26 : 11; rows = 11; }
+    }
     for (int k = 0; k < 4; k++) { ovc[k].cam_x = ovc[k].cam_y = -1; ovc[k].frame = -1000; }
     ov_cols = cols < 4 ? 4 : cols > OV_MAXW ? OV_MAXW : cols;
     ov_rows = rows < 4 ? 4 : rows > OV_MAXH ? OV_MAXH : rows;
@@ -1755,7 +1760,35 @@ static uint32_t split_fb[SPLIT_W * SPLIT_H];
 static void split_blit(int W, const uint32_t *src, int sstride, int sx, int sy, int w, int h, int dx, int dy) {
     for (int y = 0; y < h; y++) memcpy(split_fb + (dy + y) * W + dx, src + (sy + y) * sstride + sx, (size_t)w * 4);
 }
+/* three players side by side: a taller view each, with that bandit's whole status block below */
+static const uint32_t *slices_display(int *w, int *h) {
+    int vw = ov_cols * 16, vh = ov_rows * 16;
+    int W = 3 * vw + 4, sh = 58, ny = vh + 2 + sh, H = ny + 2 + 14;    /* status, then the level name */
+    int fresh[3], any = 0;
+    for (int k = 0; k < 3; k++) {
+        fresh[k] = ovc[k].twop && ovc[k].vw == vw && ovc[k].vh == vh && ov_view_current(ovc[k].frame);
+        any |= fresh[k];
+    }
+    if (!any) { *w = ST_W; *h = ST_H; return fb; }          /* title screen, 1-player game, text scenes */
+    for (int i = 0; i < W * H; i++) split_fb[i] = 0xFF000000u;
+    uint32_t bg = fb[112 * ST_W];                           /* the game flashes its background colour */
+    for (int i = W * vh; i < W * H; i++) split_fb[i] = bg;
+    for (int k = 0; k < 3; k++) {
+        if (!fresh[k]) continue;
+        int cx = k * (vw + 2);
+        split_blit(W, ov_views[k], vw, 0, 0, vw, vh, cx, 0);
+        /* the status block's lines are at rows 10 to 63 */
+        if (k < 2) split_blit(W, fb + 112 * ST_W + (k ? 176 : 0), ST_W, 0, 10, 140, 54, cx + (vw - 140) / 2, vh + 4);
+        else if (ovc[k].panel_ok) split_blit(W, ov_panels[k][0], 144, 0, 10, 140, 54, cx + (vw - 140) / 2, vh + 4);
+    }
+    for (int k = 1; k < 3; k++)                                                          /* dividers */
+        for (int y = 0; y < ny; y++) for (int x = 0; x < 2; x++) split_fb[y * W + k * (vw + 2) - 2 + x] = 0xFF404040u;
+    for (int x = 0; x < W; x++) for (int y = 0; y < 2; y++) split_fb[(vh + y) * W + x] = split_fb[(ny + y) * W + x] = 0xFF404040u;
+    split_blit(W, fb, ST_W, 0, 185, ST_W, 14, (W - ST_W) / 2, ny + 2);                   /* level name */
+    *w = W; *h = H; return split_fb;
+}
 static const uint32_t *split_display(int *w, int *h) {
+    if (ov_rows > 11) return slices_display(w, h);
     /* two layouts: 11 x 11 views with the status beside them (like the game's own split screen),
      * or wide 26 x 11 views with the status as a strip underneath */
     int vw = ov_cols * 16, side = ov_cols <= 11;

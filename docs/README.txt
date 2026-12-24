@@ -118,13 +118,16 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
   The original game only has two bandits; Bandits 3 and 4 are added by this
   port by patching the game while it runs. Two ways to play:
     On one PC: in the launcher choose "Play on this PC" and 3 or 4 players.
-      The screen splits four ways, each bandit with its own view and status.
-      Two layouts, chosen in the launcher ("3-4 players on this PC"), and F9
+      The screen is split, each bandit with its own view and status.
+      The layouts are chosen in the launcher ("3-4 players on this PC"), and F9
       switches between them during the game:
         Classic split - 11 x 11 views with the status beside them, like the
                         game's own split screen (the default)
         Wide views    - 26 x 11 views with each player's cubits, lives, rank
                         and item in a strip underneath
+        Side by side  - 3 players only: three taller 14 x 15 views next to
+                        each other, with each player's status underneath.
+                        Fills a widescreen monitor, with no empty square
       Keyboard: arrows+Space, numpad, WASD+Left Shift, IJKL+Right Shift for
       Bandits 1-4, or gamepads 1-4. Press 2 on the title screen to start.
       (Many keyboards can't register lots of keys at once, so with four
@@ -162,11 +165,14 @@ NETWORK GAMES (2, 3 OR 4 PLAYERS)
 COMMAND LINE (optional - the launcher does all of this)
   TimeBandit.exe [image] [--host [port]] [--players 2|3|4] [--join ip[:port]]
                  [--host --online] [--room CODE] [--relay wss://...]
-                 [--view split|own|full|large|wide] [--split classic|wide]
+                 [--view split|own|full|large|wide] [--split classic|wide|side]
                  [--delay n] [--rollback n]
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - 3 players on one PC: new side-by-side layout, three taller views (14 x 15
+    tiles) with the status underneath. Choose it in the launcher or the Esc
+    menu, or press F9.
   - Network games check that everyone has the same version of the game.
     If not, the joining player gets a message saying so (with both version
     codes) instead of the game going out of sync later. Your version code is

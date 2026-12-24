@@ -40,7 +40,9 @@ void st_own_view_suspend(int on);     /* during rollback replays */
 int  st_own_view_supported(void);
 const uint32_t *st_display_framebuffer(void);
 /* follow = 0 off, 1..4 = Bandit k (1 also covers the 1-player game),
- * 9 = only in 1-player games; view size in 16x16 tiles */
+ * 9 = only in 1-player games; view size in 16x16 tiles.
+ * 10 = split screen for 3-4 players on one PC: 11x11 views, 26x11 (cols > 11), or for
+ * 3 players three taller views side by side (rows > 11) */
 void st_set_view(int follow, int cols, int rows);
 /* the picture to show: either the 320x200 screen or a larger own view */
 const uint32_t *st_display_framebuffer2(int *w, int *h);

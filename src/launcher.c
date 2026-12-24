@@ -50,7 +50,8 @@ static void ini_load(void) {
     if (GetPrivateProfileIntA("Launcher", "SettingsVersion", 1, g_ini) < 2 && O->rollback == 12) O->rollback = 8;  /* old default */
     O->fullscreen = GetPrivateProfileIntA("Launcher", "Fullscreen", O->fullscreen, g_ini);
     O->players = GetPrivateProfileIntA("Launcher", "Players", 2, g_ini);
-    O->split_wide = GetPrivateProfileIntA("Launcher", "SplitWide", 0, g_ini) ? 1 : 0;
+    O->split_layout = GetPrivateProfileIntA("Launcher", "SplitWide", 0, g_ini);   /* 2 = side by side */
+    if (O->split_layout < 0 || O->split_layout > 2) O->split_layout = 0;
     O->online = GetPrivateProfileIntA("Launcher", "Online", 0, g_ini) ? 1 : 0;
     GetPrivateProfileStringA("Launcher", "Room", "", O->room, sizeof O->room, g_ini);
     { char t[512]; GetPrivateProfileStringA("Launcher", "RelayURL", O->relay, t, sizeof t, g_ini); snprintf(O->relay, sizeof O->relay, "%s", t); }
@@ -70,7 +71,7 @@ static void ini_save(void) {
     snprintf(b, sizeof b, "%d", O->rollback);  WritePrivateProfileStringA("Launcher", "Rollback", b, g_ini);
     snprintf(b, sizeof b, "%d", O->fullscreen);WritePrivateProfileStringA("Launcher", "Fullscreen", b, g_ini);
     snprintf(b, sizeof b, "%d", O->players);   WritePrivateProfileStringA("Launcher", "Players", b, g_ini);
-    snprintf(b, sizeof b, "%d", O->split_wide);WritePrivateProfileStringA("Launcher", "SplitWide", b, g_ini);
+    snprintf(b, sizeof b, "%d", O->split_layout);WritePrivateProfileStringA("Launcher", "SplitWide", b, g_ini);
     snprintf(b, sizeof b, "%d", O->online);    WritePrivateProfileStringA("Launcher", "Online", b, g_ini);
     WritePrivateProfileStringA("Launcher", "Room", O->room, g_ini);
     WritePrivateProfileStringA("Launcher", "SettingsVersion", "2", g_ini);
@@ -137,6 +138,24 @@ static int get_int(int id, int def, int lo, int hi) {
     return v < lo ? lo : v > hi ? hi : (int)v;
 }
 
+/* the layout list; side by side is only offered for 3 players */
+static int g_split_n;                    /* entries in the list now */
+static void keep_split(void) {
+    int s = (int)SendMessageA(item(ID_SPLIT), CB_GETCURSEL, 0, 0);
+    if (g_split_n == 2 && O->split_layout == 2 && s == 0) return;     /* hidden, not deselected */
+    if (s >= 0) O->split_layout = s;
+}
+static void fill_split(void) {
+    HWND sp = item(ID_SPLIT);
+    if (g_split_n) keep_split();
+    g_split_n = SendMessageA(item(ID_PLAYERS), CB_GETCURSEL, 0, 0) == 1 ? 3 : 2;
+    SendMessageA(sp, CB_RESETCONTENT, 0, 0);
+    SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Classic split (status beside each view)");
+    SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Wide views, status underneath");
+    if (g_split_n == 3) SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Side by side, status underneath");
+    SendMessageA(sp, CB_SETCURSEL, O->split_layout < g_split_n ? O->split_layout : 0, 0);
+}
+
 static int collect(void) {
     HWND cb = item(ID_IMG);
     int sel = (int)SendMessageA(cb, CB_GETCURSEL, 0, 0);
@@ -156,7 +175,7 @@ static int collect(void) {
     O->fullscreen = IsDlgButtonChecked(g_wnd, ID_FULL) == BST_CHECKED;
     O->players = 2 + (int)SendMessageA(item(ID_PLAYERS), CB_GETCURSEL, 0, 0);
     if (O->players < 2 || O->players > 4) O->players = 2;
-    O->split_wide = SendMessageA(item(ID_SPLIT), CB_GETCURSEL, 0, 0) == 1;
+    keep_split();
     if (O->mode == 2 && O->online && !O->room[0]) { MessageBoxA(g_wnd, "Type the room code the host gave you.", "Time Bandit", MB_ICONINFORMATION); SetFocus(item(ID_HOSTIP)); return 0; }
     if (O->mode == 2 && !O->online && !O->host[0]) { MessageBoxA(g_wnd, "Type the host's IP address.", "Time Bandit", MB_ICONINFORMATION); SetFocus(item(ID_HOSTIP)); return 0; }
     /* "1.2.3.4:5000" typed into the IP box */
@@ -169,6 +188,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         int id = LOWORD(wp);
         if (id == ID_LOCAL || id == ID_HOST || id == ID_JOIN || id == ID_DIRECT || id == ID_ONLINE) update_enabled();
+        else if (id == ID_PLAYERS && HIWORD(wp) == CBN_SELCHANGE) fill_split();
         else if (id == ID_BROWSE) {
             char f[1100] = "";
             OPENFILENAMEA ofn; memset(&ofn, 0, sizeof ofn);
@@ -267,10 +287,8 @@ int run_launcher(const char *dir, launch_opts_t *opts) {
         "Widescreen - 40 x 20 tiles", NULL };
     for (int i = 0; views[i]; i++) SendMessageA(vc, CB_ADDSTRING, 0, (LPARAM)views[i]);
     mk("STATIC", "3-4 players on this PC:", 0, 30, 399, 140, 18, 0);
-    HWND sp = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 172, 396, 258, 200, ID_SPLIT);
-    SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Classic split (status beside each view)");
-    SendMessageA(sp, CB_ADDSTRING, 0, (LPARAM)"Wide views, status underneath");
-    SendMessageA(sp, CB_SETCURSEL, O->split_wide, 0);
+    mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 172, 396, 258, 200, ID_SPLIT);
+    fill_split();
     mk("STATIC", "Bigger views show more of the level. Each player picks their own.", 0, 30, 426, 410, 18, 0);
 
     mk("STATIC", "Input delay:", 0, 16, 466, 80, 18, 0);

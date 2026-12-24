@@ -8,7 +8,8 @@ typedef struct {
     int  port;
     int  own_view;        /* 0 split, 1 own, 2-4 bigger */
     int  players;         /* host: 2-4 */
-    int  split_wide;      /* 3-4 players on one PC: 0 = classic split, 1 = wide views, status underneath */
+    int  split_layout;    /* 3-4 players on one PC: 0 = classic split, 1 = wide views, status underneath,
+                           * 2 = side by side, status underneath (3 players only) */
     int  delay;
     int  rollback;
     int  fullscreen;
