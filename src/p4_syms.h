@@ -1,9 +1,10 @@
-#define P4_P4_END 0x00080cbeu
+#define P4_P4_END 0x00080cf6u
 #define P4_P4_START 0x00080600u
 #define P4_T_ALL 0x0008097au
 #define P4_T_DISP 0x000809a2u
 #define P4_T_DRAW 0x00080a86u
 #define P4_T_FIRE 0x000806beu
+#define P4_T_FLASH 0x00080cbeu
 #define P4_T_HS 0x000809e8u
 #define P4_T_INIT 0x0008085cu
 #define P4_T_MAIN 0x00080600u

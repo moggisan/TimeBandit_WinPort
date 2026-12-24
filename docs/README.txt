@@ -170,6 +170,8 @@ COMMAND LINE (optional - the launcher does all of this)
   Any of these options skips the launcher.
 
 CHANGES IN v0.9
+  - 3 and 4 players: the screen now flashes when Bandit 3 (red) or Bandit 4
+    (green) is hit, like it always did for Bandits 1 (yellow) and 2 (blue).
   - 3 players on one PC: new side-by-side layout, three taller views (14 x 15
     tiles) with the status underneath. Choose it in the launcher or the Esc
     menu, or press F9.

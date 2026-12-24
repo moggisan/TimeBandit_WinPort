@@ -462,5 +462,21 @@ t_rank:
 	move.l  (sp)+,0x21cc2
 9:	rts
 
+| ---- hurt flash: the game flashes the background in a bandit's colour for two frames
+|      after it is hit (+110 is set to -2), but only looks at bandits 1 (yellow) and 2 (cyan).
+|      Same for bandit 3 (red) and 4 (green).                     site 0x2572a
+	.globl t_flash
+t_flash:
+	tst.w   S3+110
+	bpl.s   1f
+	move.w  #0x700,0x21c74
+	addq.w  #1,S3+110
+1:	tst.w   S4+110
+	bpl.s   2f
+	move.w  #0x070,0x21c74
+	addq.w  #1,S4+110
+2:	tst.w   0x21798                 | the replaced instruction; the game branches on it next
+	jmp     0x25730
+
 	.globl p4_end
 p4_end:
